@@ -919,13 +919,12 @@ function setInteractiveMapMode(view, mode) {
 }
 
 function resetInteractiveMapOverview(view) {
-    clearInteractiveMapSearch(view);
+    view.searchShouldFocus = false;
     if (view.settleFrame != null) window.cancelAnimationFrame(view.settleFrame);
     view.settleFrame = null;
     view.busy = false;
     view.completedGesture = null;
     if (view.gesture) view.gesture.canceled = true;
-    view.observedScale = 1;
     view.autoScale = null;
     if (view.sizing) {
         view.maxScale = view.sizing.maxScale;
@@ -946,13 +945,13 @@ function interactiveMapPoint(view, clientX, clientY, allowOutside = false) {
 }
 
 function constrainInteractiveMapPan(view) {
-    updateInteractiveMapSearchHighlight(view);
     const pan = view.panzoom.getPan();
     const bounded = ParkingMapData.clampMapPan(pan, view.metrics.width * view.fitScale, view.metrics.height * view.fitScale,
         view.viewport.clientWidth, view.viewport.clientHeight, view.panzoom.getScale());
     if (Math.abs(pan.x - bounded.x) > 0.01 || Math.abs(pan.y - bounded.y) > 0.01) {
         view.panzoom.pan(bounded.x, bounded.y, { animate: false });
     }
+    updateInteractiveMapSearchHighlight(view);
 }
 
 function failInteractiveMap(error) {
@@ -977,27 +976,41 @@ function autoZoomInteractiveMap(view, point) {
         view.settleFrame = null;
         if (!isCurrentMapView(view)) return;
         view.busy = false;
-        view.observedScale = view.panzoom.getScale();
         setInteractiveMapMode(view, 'selection');
     });
 }
 
 // 検索は閲覧・位置指定だけ。登録・出庫は検索結果の明示的なボタンから共通処理へ渡す。
-function clearInteractiveMapSearch(view) {
+function hasInteractiveMapSearchDigits(input) {
+    return /\d/.test(input.value.normalize('NFKC'));
+}
+
+function updateInteractiveMapSearchClearButtons(view, keepInputButton = false) {
+    const nodes = view.searchNodes;
+    const hasDigits = hasInteractiveMapSearchDigits(nodes.input);
+    const showInResult = !nodes.result.hidden && !keepInputButton && !view.modal.classList.contains('map-search-editing');
+    nodes.clearInput.hidden = !hasDigits || showInResult;
+    nodes.clearResult.hidden = !hasDigits || !showInResult;
+}
+
+function clearInteractiveMapSearch(view, keepInput = false) {
     view.searchToken = (view.searchToken || 0) + 1;
     if (view.searchAbort) view.searchAbort.abort();
     view.searchAbort = null;
     if (view.searchTimer != null) clearTimeout(view.searchTimer);
     if (view.searchFrame != null) window.cancelAnimationFrame(view.searchFrame);
     view.searchTimer = view.searchFrame = null;
+    stopInteractiveMapStatusRefresh(view);
     view.searchPending = false;
+    view.searchShouldFocus = false;
     view.selectedNumber = null;
     if (view.searchHighlight) view.searchHighlight.remove();
     view.searchHighlight = null;
+    view.searchSpot = null;
     if (view.searchNodes) {
         const nodes = view.searchNodes;
         nodes.form.setAttribute('aria-busy', 'false');
-        nodes.input.readOnly = false;
+        if (!keepInput) nodes.input.value = '';
         nodes.submit.disabled = false;
         nodes.submit.textContent = '位置を表示';
         nodes.input.removeAttribute('aria-invalid');
@@ -1005,6 +1018,8 @@ function clearInteractiveMapSearch(view) {
         nodes.error.hidden = true;
         nodes.result.hidden = true;
         nodes.action.hidden = true;
+        nodes.marker.hidden = true;
+        updateInteractiveMapSearchClearButtons(view);
     }
 }
 
@@ -1020,6 +1035,8 @@ function highlightInteractiveMapSearch(view, number) {
     // 元の枠より後ろへ青い外周を置き、自分の黄枠・空き/使用中の色を残す。
     svg.insertBefore(highlight, svg.firstChild);
     view.searchHighlight = highlight;
+    view.searchSpot = view.metrics.spots.find(item => item.id === number);
+    view.searchNodes.marker.textContent = `${number}番`;
     updateInteractiveMapSearchHighlight(view);
 }
 
@@ -1032,7 +1049,23 @@ function updateInteractiveMapSearchHighlight(view) {
     const baseStroke = originalWidth * Math.max(view.image.naturalWidth, view.image.naturalHeight) * view.fitScale / 100;
     // SVGのnon-scaling-strokeだけでは親のCSS拡大を打ち消せないため、倍率で補正する。
     // 元の状態線より画面上で6pxだけ太くし、黄枠の外側にも青い輪郭を残す。
-    view.searchHighlight.style.strokeWidth = `${baseStroke + 6 / view.panzoom.getScale()}px`;
+    const scale = view.panzoom.getScale();
+    view.searchHighlight.style.strokeWidth = `${baseStroke + 6 / scale}px`;
+    const marker = view.searchNodes.marker;
+    const spot = view.searchSpot;
+    const { x, y } = view.panzoom.getPan();
+    const width = view.viewport.clientWidth, height = view.viewport.clientHeight;
+    const left = width / 2 + (x + (spot.center[0] - view.metrics.width / 2) * view.fitScale) * scale;
+    const top = height / 2 + (y + (spot.center[1] - view.metrics.height / 2) * view.fitScale) * scale;
+    const shortSide = spot.shortSide * view.fitScale * scale;
+    marker.hidden = (scale > 1.001 && shortSide >= 22) || left < 0 || left > width || top < 0 || top > height;
+    if (!marker.hidden) {
+        const labelCenter = Math.max(28, Math.min(width - 28, left));
+        marker.style.left = `${labelCenter}px`;
+        marker.style.top = `${top}px`;
+        marker.style.setProperty('--marker-tip', `${28 + left - labelCenter}px`);
+        marker.dataset.vertical = top < 32 ? 'below' : 'above';
+    }
 }
 
 function updateInteractiveMapSearchResult(view) {
@@ -1043,12 +1076,14 @@ function updateInteractiveMapSearchResult(view) {
     nodes.result.hidden = false;
     nodes.result.setAttribute('data-space-state', state.kind);
     nodes.title.textContent = `検索対象：${view.lot.name || `第${view.lotId}駐車場`} ${number}番`;
-    nodes.state.textContent = `状態：${state.label}${state.endTime ? ` ／ 出庫予定 ${state.endTime}` : ''}`;
+    const description = `状態：${state.label}${state.endTime ? ` ／ 出庫予定 ${state.endTime}` : ''}`;
+    if (nodes.state.textContent !== description) nodes.state.textContent = description;
     nodes.note.textContent = view.searchLimited ? '番号はこの結果欄でも確認できます。状態は取得時点の情報です。' : '状態は取得時点の情報です。';
     nodes.action.hidden = !state.action;
     nodes.action.textContent = state.action === 'checkout' ? '出庫手続き' : 'この駐車枠を選択';
     nodes.action.disabled = view.searchPending || (state.kind === 'available' && !!myParkingInfo);
     if (state.kind === 'available' && myParkingInfo) nodes.note.textContent = '駐車中です。出庫後に別の枠を選択できます。';
+    updateInteractiveMapSearchClearButtons(view);
 }
 
 function focusInteractiveMapSearch(view, number) {
@@ -1068,23 +1103,73 @@ function focusInteractiveMapSearch(view, number) {
     view.searchLimited = result.limited;
     view.panzoom.zoom(result.scale, { animate: false });
     view.panzoom.pan(result.pan.x, result.pan.y, { animate: false });
-    highlightInteractiveMapSearch(view, number);
+    updateInteractiveMapSearchHighlight(view);
     updateInteractiveMapSearchResult(view);
     view.settleFrame = window.requestAnimationFrame(() => {
         view.settleFrame = null;
         if (!isCurrentMapView(view)) return;
         view.busy = false;
-        view.observedScale = view.panzoom.getScale();
-        setInteractiveMapMode(view, 'selection');
+        if (view.selectedNumber === number) setInteractiveMapMode(view, 'selection');
     });
+}
+
+async function fetchInteractiveMapStatus(signal) {
+    const response = await fetch(API_BASE_URL + '/api/parking/status', { cache: 'no-store', signal });
+    if (!response.ok) throw new Error('空き情報を取得できません。時間をおいて再検索してください。');
+    return ParkingMapSearch.validateStatus(await response.json());
+}
+
+function applyInteractiveMapStatus(view, rows) {
+    view.statusRows = rows;
+    latestMapStatus = { lotId: String(view.lotId), spots: rows };
+    const rowsByNumber = new Map(rows.filter(row => String(row.lot_id) === String(view.lotId)).map(row => [Number(row.spot_number), row]));
+    view.spots.forEach(item => {
+        const polygon = view.modal.querySelector(`#spot-${view.lotId}-${item.id}`);
+        const own = myParkingInfo && String(myParkingInfo.lot_id) === String(view.lotId) && Number(myParkingInfo.space_id) === item.id;
+        const occupied = rowsByNumber.get(item.id)?.status === 'occupied';
+        polygon.style.fill = occupied ? 'rgba(231, 76, 60, 0.6)' : 'rgba(46, 204, 113, 0.4)';
+        polygon.style.stroke = own ? '#f1c40f' : occupied ? '#e74c3c' : '#2ecc71';
+    });
+    updateInteractiveMapSearchResult(view);
+}
+
+function stopInteractiveMapStatusRefresh(view) {
+    if (view.searchRefreshTimer != null) clearTimeout(view.searchRefreshTimer);
+    view.searchRefreshTimer = null;
+    view.searchRefreshAbort?.abort();
+    view.searchRefreshAbort = null;
+}
+
+function scheduleInteractiveMapStatusRefresh(view) {
+    if (!view.selectedNumber || view.searchRefreshTimer != null) return;
+    view.searchRefreshTimer = setTimeout(async () => {
+        view.searchRefreshTimer = null;
+        if (!isCurrentMapView(view) || !view.selectedNumber) return;
+        scheduleInteractiveMapStatusRefresh(view);
+        if (view.searchPending) return;
+        // 次の更新まで応答しない通信は取り消し、最新データの取得を再試行する。
+        view.searchRefreshAbort?.abort();
+        const controller = new AbortController();
+        view.searchRefreshAbort = controller;
+        try {
+            const rows = await fetchInteractiveMapStatus(controller.signal);
+            if (isCurrentMapView(view) && view.searchRefreshAbort === controller) applyInteractiveMapStatus(view, rows);
+        } catch {
+            // 一時的な失敗時は最後の取得結果を残し、次回の更新を待つ。
+        } finally {
+            if (view.searchRefreshAbort === controller) view.searchRefreshAbort = null;
+        }
+    }, 30000);
 }
 
 async function searchInteractiveMap(view) {
     if (!isCurrentMapView(view) || !view.panzoom || view.searchPending) return;
     const value = view.searchNodes.input.value;
-    clearInteractiveMapSearch(view);
-    const token = view.searchToken;
     const nodes = view.searchNodes;
+    updateInteractiveMapSearchClearButtons(view);
+    nodes.error.textContent = '';
+    nodes.error.hidden = true;
+    nodes.input.removeAttribute('aria-invalid');
     const showFailure = (message, invalidInput = false) => {
         nodes.error.textContent = message;
         nodes.error.hidden = false;
@@ -1094,10 +1179,15 @@ async function searchInteractiveMap(view) {
     let spot;
     try { spot = ParkingMapSearch.findSpot(view.lot, view.spots, value); }
     catch (error) { showFailure(error.message, true); return; }
+    const token = ++view.searchToken;
+    if (view.searchFrame != null) window.cancelAnimationFrame(view.searchFrame);
+    view.searchFrame = null;
+    stopInteractiveMapStatusRefresh(view);
+    view.searchShouldFocus = true;
     view.completedGesture = null;
     if (view.gesture) view.gesture.canceled = true;
     view.searchPending = true;
-    nodes.input.readOnly = true;
+    updateInteractiveMapSearchResult(view);
     nodes.submit.disabled = true;
     nodes.submit.textContent = '検索中…';
     nodes.form.setAttribute('aria-busy', 'true');
@@ -1109,33 +1199,20 @@ async function searchInteractiveMap(view) {
     }
     try {
         // 中断された古い検索が画面外へ通知を出さないよう、エラーはこの欄だけで扱う。
-        const response = await fetch(API_BASE_URL + '/api/parking/status', {
-            cache: 'no-store', ...(view.searchAbort ? { signal: view.searchAbort.signal } : {})
-        });
-        const rows = await response.json();
-        if (!response.ok) throw new Error('空き情報を取得できません。時間をおいて再検索してください。');
-        ParkingMapSearch.validateStatus(rows);
+        const rows = await fetchInteractiveMapStatus(view.searchAbort?.signal);
         if (!isCurrentMapView(view) || view.searchToken !== token) return;
-        view.statusRows = rows;
-        latestMapStatus = { lotId: String(view.lotId), spots: rows };
-        const rowsByNumber = new Map(rows.filter(row => String(row.lot_id) === String(view.lotId)).map(row => [Number(row.spot_number), row]));
-        view.spots.forEach(item => {
-            const polygon = view.modal.querySelector(`#spot-${view.lotId}-${item.id}`);
-            const own = myParkingInfo && String(myParkingInfo.lot_id) === String(view.lotId) && Number(myParkingInfo.space_id) === item.id;
-            const occupied = rowsByNumber.get(item.id)?.status === 'occupied';
-            polygon.style.fill = occupied ? 'rgba(231, 76, 60, 0.6)' : 'rgba(46, 204, 113, 0.4)';
-            polygon.style.stroke = own ? '#f1c40f' : occupied ? '#e74c3c' : '#2ecc71';
-        });
         view.selectedNumber = spot.id;
         view.searchLimited = false;
-        updateInteractiveMapSearchResult(view);
+        applyInteractiveMapStatus(view, rows);
+        highlightInteractiveMapSearch(view, spot.id);
         // キーボードを閉じた後の寸法再計算と描画を待ち、画像とSVGへ同時に移動を適用。
         view.searchFrame = window.requestAnimationFrame(() => {
             view.searchFrame = window.requestAnimationFrame(() => {
                 view.searchFrame = null;
                 if (isCurrentMapView(view) && view.searchToken === token) {
                     fitInteractiveMapImage(view);
-                    focusInteractiveMapSearch(view, spot.id);
+                    if (view.searchShouldFocus) focusInteractiveMapSearch(view, spot.id);
+                    else constrainInteractiveMapPan(view);
                 }
             });
         });
@@ -1150,10 +1227,11 @@ async function searchInteractiveMap(view) {
             view.searchTimer = null;
             view.searchAbort = null;
             view.searchPending = false;
-            nodes.input.readOnly = false;
             nodes.submit.disabled = false;
             nodes.submit.textContent = '位置を表示';
             nodes.form.setAttribute('aria-busy', 'false');
+            updateInteractiveMapSearchResult(view);
+            scheduleInteractiveMapStatusRefresh(view);
         }
     }
 }
@@ -1162,17 +1240,46 @@ function setupInteractiveMapSearch(view) {
     const query = selector => view.modal.querySelector(selector);
     view.searchNodes = { form: query('.map-search'), input: query('.map-search-input'), submit: query('.map-search-submit'),
         error: query('.map-search-error'), result: query('.map-search-result'), title: query('.map-search-result-title'),
-        state: query('.map-search-result-state'), note: query('.map-search-result-note'), action: query('.map-search-action') };
+        state: query('.map-search-result-state'), note: query('.map-search-result-note'), action: query('.map-search-action'),
+        marker: query('.map-search-marker'), clearInput: query('.map-search-clear-input'), clearResult: query('.map-search-clear-result') };
+    const nodes = view.searchNodes;
     clearInteractiveMapSearch(view);
+    const clearSearchKeepingMap = keepInput => {
+        clearInteractiveMapSearch(view, keepInput);
+        // カードが消えた後も、従来のサイズ再計算で地図中央の座標を保つ。
+        fitInteractiveMapImage(view);
+        constrainInteractiveMapPan(view);
+    };
+    const clearFromButton = event => {
+        if (!isCurrentMapView(view)) return;
+        clearSearchKeepingMap(false);
+        if (event.currentTarget && document.activeElement === event.currentTarget) {
+            nodes.submit.focus({ preventScroll: true });
+        }
+    };
     view.listeners.push([view.searchNodes.form, 'submit', event => {
         event.preventDefault(); event.stopPropagation(); searchInteractiveMap(view);
-    }], [view.searchNodes.input, 'keydown', event => {
+    }], [nodes.clearInput, 'click', clearFromButton], [nodes.clearResult, 'click', clearFromButton],
+    [nodes.clearInput, 'pointerdown', event => {
+        // 入力欄がフォーカスを失うとボタンの位置が切り替わるため、クリックまで維持する。
+        if (document.activeElement === nodes.input) event.preventDefault();
+    }], [nodes.clearInput, 'blur', () => updateInteractiveMapSearchClearButtons(view)],
+    [nodes.input, 'input', () => {
+        if (!hasInteractiveMapSearchDigits(nodes.input) && (view.selectedNumber || view.searchPending || !nodes.error.hidden)) {
+            clearSearchKeepingMap(true);
+        } else {
+            updateInteractiveMapSearchClearButtons(view);
+        }
+    }],
+    [view.searchNodes.input, 'keydown', event => {
         if (event.key === 'Enter' && event.isComposing) event.preventDefault();
     }], [view.searchNodes.input, 'focus', () => {
         view.modal.classList.add('map-search-editing');
+        updateInteractiveMapSearchClearButtons(view);
         scheduleInteractiveMapLayout(view);
-    }], [view.searchNodes.input, 'blur', () => {
+    }], [view.searchNodes.input, 'blur', event => {
         view.modal.classList.remove('map-search-editing');
+        updateInteractiveMapSearchClearButtons(view, event.relatedTarget === nodes.clearInput);
         scheduleInteractiveMapLayout(view);
     }], [view.searchNodes.action, 'click', event => {
         event.stopPropagation();
@@ -1191,12 +1298,16 @@ function setupInteractiveMapSearch(view) {
     }
 }
 
-function syncInteractiveMapManualZoom(view, before, focus, shrinking) {
+function syncInteractiveMapManualZoom(view, before, focus, shrinking, pinching = false) {
     if (view.busy) return;
     const scale = view.panzoom.getScale();
-    view.observedScale = scale;
     if (shrinking && scale <= 1.001) {
-        resetInteractiveMapOverview(view);
+        // ピンチは指が離れるまで継続できるよう、途中でジェスチャーをリセットしない。
+        if (pinching) {
+            view.searchShouldFocus = false;
+            setInteractiveMapMode(view, 'overview');
+        }
+        else resetInteractiveMapOverview(view);
         return;
     }
     if (view.mode !== 'overview' || scale <= before + 0.00001) return;
@@ -1232,30 +1343,49 @@ function setupInteractiveMapControls(view) {
         syncInteractiveMapManualZoom(view, before, event, delta > 0);
     };
     view.viewport.addEventListener('wheel', view.wheel, { passive: false });
-    view.listeners.push([view.element, 'panzoomzoom', event => {
-        // ピンチはPanzoomが処理した実倍率を使う。内部更新や描画だけではモードを戻さない。
-        const original = event.detail && event.detail.originalEvent;
-        if (!isCurrentMapView(view) || !original || !['pointermove', 'touchmove'].includes(original.type)) return;
-        const gesture = view.gesture;
-        if (!gesture || !gesture.pinched || !gesture.focus) return;
-        syncInteractiveMapManualZoom(view, view.observedScale, gesture.focus, gesture.shrinking);
-    }]);
 }
+
+// 1なら指の間隔の変化率と倍率の変化率が一致する。
+const MAP_PINCH_SENSITIVITY = 1;
 
 function setupInteractiveMapGestures(view) {
     const isControl = event => event.target && event.target.closest && event.target.closest('.map-controls, .map-search, .map-search-result');
-    const distance = points => Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+    const center = () => {
+        const rect = view.viewport.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    };
+    const pinchSample = gesture => {
+        const [a, b] = gesture.pointers.values();
+        const origin = center();
+        const clientX = (a.x + b.x) / 2;
+        const clientY = (a.y + b.y) / 2;
+        return { clientX, clientY, x: clientX - origin.x, y: clientY - origin.y,
+            distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+    };
+    const startPinch = gesture => {
+        const sample = pinchSample(gesture);
+        const scale = view.panzoom.getScale(), pan = view.panzoom.getPan();
+        gesture.pinch = { scale, distance: sample.distance,
+            x: sample.x / scale - pan.x, y: sample.y / scale - pan.y };
+    };
+    const panTo = (x, y, scale) => {
+        const pan = ParkingMapData.clampMapPan({ x, y }, view.metrics.width * view.fitScale,
+            view.metrics.height * view.fitScale, view.viewport.clientWidth, view.viewport.clientHeight, scale);
+        view.panzoom.pan(pan.x, pan.y, { animate: false });
+    };
     const down = event => {
         if (isControl(event) || (event.button != null && event.button !== 0)) return;
         if (!view.gesture || !view.gesture.pointers.size) {
             view.completedGesture = null;
-            view.gesture = { pointers: new Map(), moved: false, pinched: false, canceled: view.busy || view.searchPending, startMode: view.mode };
+            view.gesture = { pointers: new Map(), moved: false, pinched: false,
+                canceled: view.busy || view.searchPending, startMode: view.mode, dragPan: view.panzoom.getPan() };
         }
         const gesture = view.gesture;
+        if (gesture.pointers.size >= 2) return;
         gesture.pointers.set(event.pointerId, { startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY });
-        if (gesture.pointers.size > 1) {
+        if (gesture.pointers.size === 2) {
             gesture.pinched = true;
-            gesture.lastDistance = distance([...gesture.pointers.values()]);
+            startPinch(gesture);
         }
     };
     const move = event => {
@@ -1265,25 +1395,38 @@ function setupInteractiveMapGestures(view) {
         pointer.x = event.clientX;
         pointer.y = event.clientY;
         if (Math.hypot(pointer.x - pointer.startX, pointer.y - pointer.startY) >= 8) gesture.moved = true;
-        if (gesture.pointers.size > 1) {
-            const points = [...gesture.pointers.values()];
-            const nextDistance = distance(points);
-            if (Math.abs(nextDistance - gesture.lastDistance) > 0.1) gesture.shrinking = nextDistance < gesture.lastDistance;
-            gesture.lastDistance = nextDistance;
-            gesture.focus = { clientX: (points[0].x + points[1].x) / 2, clientY: (points[0].y + points[1].y) / 2 };
+        if (gesture.canceled || view.busy || view.searchPending) return;
+        const before = view.panzoom.getScale();
+        if (gesture.pointers.size === 2) {
+            const sample = pinchSample(gesture), start = gesture.pinch;
+            const wanted = start.scale * (sample.distance / start.distance) ** MAP_PINCH_SENSITIVITY;
+            const scale = Math.max(1, Math.min(view.maxScale, wanted));
+            if (scale !== before) view.panzoom.zoom(scale, { animate: false });
+            panTo(sample.x / scale - start.x, sample.y / scale - start.y, scale);
+            syncInteractiveMapManualZoom(view, before, sample, wanted < before, true);
+            // 上下限を越えた分は蓄積せず、逆方向へすぐ反応する。
+            if (wanted !== scale) startPinch(gesture);
+        } else if (gesture.moved) {
+            panTo(gesture.dragPan.x + (pointer.x - pointer.startX) / before,
+                gesture.dragPan.y + (pointer.y - pointer.startY) / before, before);
         }
     };
     const up = event => {
         const gesture = view.gesture;
         if (!gesture || !gesture.pointers.has(event.pointerId)) return;
-        move(event);
+        const pointer = gesture.pointers.get(event.pointerId);
+        if (Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) >= 8) gesture.moved = true;
         if (event.type === 'pointercancel') gesture.canceled = true;
         gesture.pointers.delete(event.pointerId);
         if (!gesture.pointers.size) {
             view.completedGesture = { allowed: !gesture.moved && !gesture.pinched && !gesture.canceled,
                 startMode: gesture.startMode, x: event.clientX, y: event.clientY };
-            // 最小倍率ですでに選択中でも、明示的なピンチ縮小なら全体表示に戻す。
-            if (gesture.pinched && gesture.shrinking && view.panzoom.getScale() <= 1.001) resetInteractiveMapOverview(view);
+        } else {
+            // 指を1本離した地点を、次のドラッグの基準にする。
+            const [remaining] = gesture.pointers.values();
+            remaining.startX = remaining.x;
+            remaining.startY = remaining.y;
+            gesture.dragPan = view.panzoom.getPan();
         }
     };
     const click = event => {
@@ -1327,7 +1470,7 @@ function scheduleInteractiveMapLayout(view, orientationEvent = false) {
         fitInteractiveMapImage(view);
         if (rotated) {
             const searchedNumber = view.selectedNumber;
-            if (searchedNumber) focusInteractiveMapSearch(view, searchedNumber);
+            if (searchedNumber && view.mode === 'selection') focusInteractiveMapSearch(view, searchedNumber);
             else resetInteractiveMapOverview(view);
         }
         else if (view.panzoom) constrainInteractiveMapPan(view);
@@ -1344,8 +1487,8 @@ function initializeInteractiveMap(view) {
         fitInteractiveMapImage(view);
         if (!view.fitScale) throw new Error('地図の表示領域がありません。');
         setInteractiveMapMode(view, 'overview');
-        view.observedScale = 1;
-        view.panzoom = Panzoom(view.element, { minScale: 1, maxScale: view.maxScale, canvas: true });
+        // ポインター操作は上の処理だけで扱い、Panzoomの既定ピンチとの二重実行を防ぐ。
+        view.panzoom = Panzoom(view.element, { minScale: 1, maxScale: view.maxScale, canvas: true, noBind: true });
         setupInteractiveMapGestures(view);
         setupInteractiveMapControls(view);
         setupInteractiveMapSearch(view);
@@ -1505,22 +1648,26 @@ async function openInteractiveMap(lotId, imgSrc) {
                         <label for="map-space-number">枠番号</label>
                         <input id="map-space-number" class="map-search-input" type="text" inputmode="numeric" enterkeyhint="search" autocomplete="off" placeholder="例：128" aria-describedby="map-search-error" maxlength="12">
                         <button type="submit" class="map-search-submit" disabled>準備中…</button>
+                        <button type="button" class="map-search-clear map-search-clear-input" hidden>検索解除</button>
                     </form>
                     <p id="map-search-error" class="map-search-error" role="alert" hidden></p>
                 </header>
-                <div class="map-viewport">
+                <div class="map-toolbar">
                     <p class="map-guide" role="status" aria-live="polite">見たい場所をタップして拡大</p>
+                    <div class="map-controls" role="group" aria-label="地図の表示操作">
+                        <button type="button" data-map-action="in" aria-label="地図を拡大">＋</button>
+                        <button type="button" data-map-action="out" aria-label="地図を縮小">−</button>
+                        <button type="button" data-map-action="overview" class="map-overview-button" aria-label="地図全体を表示">全体表示</button>
+                    </div>
+                </div>
+                <div class="map-viewport">
                     <div id="panzoom-container">
                         <img class="map-image" src="${imgSrc}" alt="${escapeMapText(name)}の地図" draggable="false">
                         <svg class="map-spots-overlay" viewBox="0 0 100 100" preserveAspectRatio="none">
                             ${spotsSvg}
                         </svg>
                     </div>
-                    <div class="map-controls panzoom-exclude" role="group" aria-label="地図の表示操作">
-                        <button type="button" data-map-action="in" aria-label="地図を拡大">＋</button>
-                        <button type="button" data-map-action="out" aria-label="地図を縮小">−</button>
-                        <button type="button" data-map-action="overview" class="map-overview-button" aria-label="地図全体を表示">全体表示</button>
-                    </div>
+                    <span class="map-search-marker" aria-hidden="true" hidden></span>
                 </div>
                 <footer class="map-footer">
                     <section class="map-search-result" aria-label="検索結果" hidden>
@@ -1529,7 +1676,10 @@ async function openInteractiveMap(lotId, imgSrc) {
                             <span class="map-search-result-state"></span>
                             <small class="map-search-result-note"></small>
                         </div>
-                        <button type="button" class="map-search-action" hidden></button>
+                        <div class="map-search-result-actions">
+                            <button type="button" class="map-search-action" hidden></button>
+                            <button type="button" class="map-search-clear map-search-clear-result" hidden>検索解除</button>
+                        </div>
                     </section>
                     <div class="map-legend" aria-label="駐車枠の色の意味">
                         <span><i class="map-swatch map-swatch-available" aria-hidden="true"></i>緑：空き</span>

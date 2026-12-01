@@ -1,5 +1,5 @@
 // 実Edgeで実行する統合UIのシナリオ。通信先は同梱の架空APIだけ。
-module.exports = async function browserChecks(data, before, expectHidden) {
+module.exports = async function browserChecks(data, before, expectHidden, compareMobileUi) {
     const results=[],posts=[];
     const check=(value,message)=>{if(!value)throw new Error(message);};
     const frames=(n=6)=>new Promise(resolve=>{function next(){if(--n<=0)resolve();else requestAnimationFrame(next);}requestAnimationFrame(next);});
@@ -12,6 +12,18 @@ module.exports = async function browserChecks(data, before, expectHidden) {
     const bayPoint=(view,id)=>{const spot=view.metrics.spots.find(s=>s.id===id),rect=view.element.getBoundingClientRect();return{x:rect.left+spot.center[0]/view.metrics.width*rect.width,y:rect.top+spot.center[1]/view.metrics.height*rect.height};};
     const open=async(id)=>{await openInteractiveMap(id,data.find(l=>l.id===id).imageUrl);await until(()=>activeMapView&&activeMapView.panzoom);await frames();return activeMapView;};
     const submit=async(view,value)=>{view.searchNodes.input.value=String(value);view.searchNodes.form.requestSubmit();await until(()=>!view.searchPending);await frames();};
+    const edit=(nodes,value)=>{nodes.input.value=value;nodes.input.dispatchEvent(new Event('input',{bubbles:true}));};
+    const visible=node=>node.getClientRects().length>0;
+    const measurePinch=async(view)=>{
+        view.panzoom.zoom(8);await frames();
+        const rect=view.viewport.getBoundingClientRect(), x=rect.left+rect.width/2-50, y=rect.top+rect.height/2;
+        const second=(type,distance)=>event(document,type,2,x+distance,y,'touch');
+        event(view.viewport,'pointerdown',1,x,y,'touch');event(view.viewport,'pointerdown',2,x+100,y,'touch');
+        second('pointermove',50);const half=view.panzoom.getScale();
+        second('pointermove',150);const oneAndHalf=view.panzoom.getScale();
+        second('pointerup',150);event(document,'pointerup',1,x,y,'touch');await frames();
+        return {half,oneAndHalf};
+    };
     let statusMode='normal',resolveStatus,denyCheckin=false;
     const originalFetch=window.fetch.bind(window);
     window.fetch=(url,options={})=>{
@@ -33,9 +45,26 @@ module.exports = async function browserChecks(data, before, expectHidden) {
         results.push({visibleMapEntries:document.querySelectorAll('.btn-map').length,visibleNumberEntries:visibleNumbers});
         if(expectHidden&&!before)check(visibleNumbers===0,'旧番号入口が通常画面に残っています');
         window.__qaShot='entry';await until(()=>!window.__qaShot);
-        if(before){await open(3);await frames(24);finish();return;}
+        if(before){
+            if (compareMobileUi) {
+                const view=await open(3); results.push({pinch:await measurePinch(view)});closeInteractiveMap();
+                const lot1=await open(1);await submit(lot1,150);
+                lot1.modal.querySelector('[data-map-action="overview"]').click();await frames(18);
+                window.__qaShot='overview';await until(()=>!window.__qaShot);
+                await submit(lot1,150);
+            } else await open(3);
+            await frames(24);finish();return;
+        }
         for(const lot of data){
-            const view=await open(lot.id),number=lot.id===3?128:lot.id===2?100:Math.ceil(lot.capacity/2);
+            const view=await open(lot.id),number=lot.id===3?128:lot.id===2?100:lot.id===1?150:Math.ceil(lot.capacity/2);
+            const nodes=view.searchNodes;
+            check(!visible(nodes.clearInput)&&!visible(nodes.clearResult),'開いた直後に検索解除が表示された');
+            await submit(view,'');
+            check(nodes.error.textContent==='駐車枠番号を入力してください。'&&!visible(nodes.clearInput)&&!visible(nodes.clearResult),'空欄検索時の案内と解除ボタンが不正');
+            for(const value of ['　 ','abc']){edit(nodes,value);check(!visible(nodes.clearInput),'数字のない入力で検索解除が表示された');}
+            edit(nodes,number);
+            const clearRect=nodes.clearInput.getBoundingClientRect(), inputRect=nodes.input.getBoundingClientRect();
+            check(visible(nodes.clearInput)&&clearRect.right<=innerWidth&&inputRect.width>40,'数字入力時に検索解除が見切れた');
             let point=bayPoint(view,number);
             tap(view.viewport,point.x,point.y);await frames();
             check(view.mode==='selection'&&posts.length===0,'初回タップの従来動作が変化');
@@ -47,6 +76,11 @@ module.exports = async function browserChecks(data, before, expectHidden) {
             event(document,'pointermove',1,cx-35,cy,'touch');event(document,'pointermove',2,cx+35,cy,'touch');
             event(document,'pointerup',1,cx-35,cy,'touch');event(document,'pointerup',2,cx+35,cy,'touch');await frames();
             const pinch=view.panzoom.getScale();click(view.viewport,cx,cy);await frames();check(Math.abs(view.panzoom.getScale()-pinch)<.001,'ピンチ後に追加拡大');
+            if(lot.id===3){
+                const counts=await measurePinch(view);results.push({pinch:counts});
+                const start=Math.min(8,view.maxScale);
+                check(Math.abs(counts.half-start/2)<.001&&Math.abs(counts.oneAndHalf-Math.min(start*1.5,view.maxScale))<.001,'高倍率のピンチ比率が不一致');
+            }
             resetInteractiveMapOverview(view);await frames();
             view.searchNodes.input.focus();await frames();check(view.mode==='overview'&&posts.length===0,'入力欄の操作で選択');
             if(lot.id===3){view.searchNodes.input.value='128';window.__qaEnter=true;
@@ -87,17 +121,60 @@ module.exports = async function browserChecks(data, before, expectHidden) {
             view.viewport.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:-100,clientX:cx,clientY:cy}));await frames();
             const header=view.modal.querySelector('.map-header').getBoundingClientRect(),footer=view.modal.querySelector('.map-footer').getBoundingClientRect();
             const input=view.searchNodes.input.getBoundingClientRect(),close=view.modal.querySelector('.map-close').getBoundingClientRect();
+            const buttons=[...view.modal.querySelectorAll('.map-controls button')].map(button=>button.getBoundingClientRect());
+            const board=view.viewport.getBoundingClientRect();
+            const legend=view.modal.querySelector('.map-legend').getBoundingClientRect();
+            check(buttons.length===3&&buttons.every((b,i)=>b.width>=44&&b.height>=44&&b.right<=innerWidth&&b.top>=header.bottom&&b.bottom<=board.top&&
+                (i===0||(b.left>=buttons[i-1].right&&b.top===buttons[0].top))),'操作ボタンが地図の外に横並びになっていない');
             check(header.top>=-1&&footer.bottom<=innerHeight+1&&view.viewport.clientHeight>80,'表示領域・凡例が見切れ');
+            check(legend.left>=0&&legend.right<=innerWidth&&legend.bottom<=footer.bottom,'凡例が画面外に出た');
             check(input.right<=close.left||input.left>=close.right||input.top>=close.bottom||input.bottom<=close.top,'入力欄と閉じる部品が重なる');
             check(Math.abs(header.right-close.right-parseFloat(getComputedStyle(view.modal.querySelector('.map-header')).paddingRight))<=1,'閉じるボタンがヘッダー右端にない');
             check(close.width>=88&&close.height>=44&&view.modal.querySelector('.map-close').textContent.includes('閉じる'),'閉じるボタンの文言・操作面積が不足');
             results.push({lot:lot.id,searched:number,mode:view.mode,labelPixels,scale:view.panzoom.getScale(),mapHeight:view.viewport.clientHeight,searchAction:view.searchNodes.action.textContent});
             view.modal.querySelector('[data-map-action="overview"]').click();await frames();
-            check(!view.selectedNumber&&!view.searchHighlight&&view.searchNodes.result.hidden,'全体表示で検索が残った');
+            check(view.selectedNumber===lot.capacity&&view.searchHighlight&&!view.searchNodes.result.hidden&&!view.searchNodes.marker.hidden&&
+                visible(nodes.clearResult)&&view.panzoom.getScale()===1&&view.mode==='overview','全体表示で検索対象・目印・検索解除が消えた');
+            await submit(view,number);
+            const shown=view.panzoom.getScale();
+            for(let i=0;i<24;i++)view.modal.querySelector('[data-map-action="out"]').click();
+            await frames();
+            check(shown>1&&view.selectedNumber===number&&view.mode==='overview'&&view.panzoom.getScale()===1,'－で最小倍率にした際に検索を維持できない');
+            if(lot.id===1){
+                if(compareMobileUi){window.__qaShot='overview';await until(()=>!window.__qaShot);}
+                await submit(view,150);
+                const r=view.viewport.getBoundingClientRect(), x=r.left+r.width/2-65, y=r.top+r.height/2;
+                event(view.viewport,'pointerdown',1,x,y,'touch');event(view.viewport,'pointerdown',2,x+130,y,'touch');
+                event(document,'pointermove',2,x+5,y,'touch');event(document,'pointerup',2,x+5,y,'touch');event(document,'pointerup',1,x,y,'touch');
+                await frames();
+                check(view.panzoom.getScale()===1&&view.selectedNumber===150&&!view.searchNodes.marker.hidden,'ピンチで最小倍率にした際に検索を維持できない');
+                await submit(view,150);
+                view.panzoom.zoom(1.02);await frames();
+                view.viewport.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:100,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+                await frames();
+                check(view.panzoom.getScale()===1&&view.selectedNumber===150&&!view.searchNodes.marker.hidden,'ホイールで最小倍率にした際に検索を維持できない');
+            }
+            await submit(view,number);
+            const scaleBeforeClear=view.panzoom.getScale(), modeBeforeClear=view.mode;
+            view.modal.querySelector('.map-search-clear-result').click();await frames();
+            check(!view.selectedNumber&&!view.searchHighlight&&view.searchNodes.result.hidden&&view.searchNodes.marker.hidden&&
+                view.searchNodes.input.value===''&&!visible(nodes.clearInput)&&!visible(nodes.clearResult)&&
+                view.panzoom.getScale()===scaleBeforeClear&&view.mode===modeBeforeClear&&posts.length===0,'検索解除で倍率・モードが変わったか、検索状態が残った');
+            await submit(view,number);
+            nodes.input.focus();await frames();
+            check(visible(nodes.clearInput)&&!visible(nodes.clearResult),'検索後の入力中に検索解除が重複したか消えた');
+            const editScale=view.panzoom.getScale(), editMode=view.mode, editPan=view.panzoom.getPan(), editFit=view.fitScale;
+            edit(nodes,''); nodes.input.blur();await frames();
+            const panAfterEdit=view.panzoom.getPan();
+            check(!view.selectedNumber&&!view.searchHighlight&&nodes.result.hidden&&!visible(nodes.clearInput)&&!visible(nodes.clearResult)&&
+                view.mode===editMode&&view.panzoom.getScale()===editScale&&
+                Math.hypot(panAfterEdit.x/view.fitScale-editPan.x/editFit,panAfterEdit.y/view.fitScale-editPan.y/editFit)<1&&posts.length===0,
+                '手動消去で検索が残ったか、地図の表示が変わった');
             view.modal.querySelector('.map-close').click();check(document.body.style.position!=='fixed','背景スクロールが復元されない');
         }
         let view=await open(2);
         for(const value of ['',0,-1,'1.5','100abc',206]){await submit(view,value);check(!view.searchNodes.error.hidden,'入力エラーが表示されない');check(!view.selectedNumber,'失敗時に結果が残る');}
+        check(visible(view.searchNodes.clearInput),'存在しない番号で検索解除が消えた');
         const saved=view.spots;view.spots=saved.filter(s=>s.id!==100);await submit(view,100);
         check(view.searchNodes.error.textContent.includes('100番は存在しますが'),'不存在と座標不足を区別しない');view.spots=saved;
         statusMode='fail';await submit(view,100);check(view.searchNodes.error.textContent.includes('空き情報'),'通信失敗が入力エラーになった');
@@ -106,7 +183,14 @@ module.exports = async function browserChecks(data, before, expectHidden) {
         statusMode='delay';view.searchNodes.input.value='100';view.searchNodes.form.requestSubmit();await until(()=>view.searchPending);
         check(view.searchNodes.submit.disabled,'検索の二重操作を防いでいない');closeInteractiveMap();statusMode='normal';
         const next=await open(3);resolveStatus(new Response('[]',{status:200,headers:{'Content-Type':'application/json'}}));await frames(12);
-        check(!next.selectedNumber&&next.searchNodes.result.hidden,'古い検索が別駐車場に反映');closeInteractiveMap();
+        check(!next.selectedNumber&&next.searchNodes.result.hidden,'古い検索が別駐車場に反映');
+        statusMode='delay';edit(next.searchNodes,'128');next.searchNodes.form.requestSubmit();await until(()=>next.searchPending);
+        check(!next.searchNodes.input.readOnly,'検索処理中に入力欄を編集できない');
+        edit(next.searchNodes,''); statusMode='normal';
+        resolveStatus(new Response('[]',{status:200,headers:{'Content-Type':'application/json'}}));await frames(12);
+        check(!next.searchPending&&!next.selectedNumber&&next.searchNodes.result.hidden&&!visible(next.searchNodes.clearInput),
+            '手動消去の後に古い通信結果が反映された');
+        closeInteractiveMap();
         view=await open(5);await submit(view,1);const position=view.panzoom.getPan(),scale=view.panzoom.getScale();
         view.searchNodes.action.click();check(document.getElementById('endTimeModal').style.display==='block','既存時刻入力へ進まない');
         document.getElementById('closeEndTimeModal').click();await frames();
@@ -127,6 +211,6 @@ module.exports = async function browserChecks(data, before, expectHidden) {
         closeEndTimeModal();closeDetailModal();
         results.push({inlineErrors:true,staleResultRejected:true,sharedCheckin:true,sharedCheckout:true,serverRejectionHandled:true,legacyNumberListRetained:true});
         document.querySelectorAll('.notification').forEach(node=>node.remove());
-        view=await open(3);await submit(view,128);await frames(24);finish();
+        view=await open(compareMobileUi?1:3);await submit(view,compareMobileUi?150:128);await frames(24);finish();
     }catch(error){finish(error);}
 };

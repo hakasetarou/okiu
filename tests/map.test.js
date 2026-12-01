@@ -26,6 +26,7 @@ function screen(fetchResponse, ImageClass = class {}, coordinates) {
     });
     const element = () => ({
         classList: { contains: () => false, add() {}, remove() {} },
+        readOnly: false,
             style: { setProperty(name, value) { this[name] = value; } }, dataset: {}, clientWidth: 390, clientHeight: 740,
         ...eventTarget(),
         setAttribute(name, value) { this[name] = value; },
@@ -75,6 +76,7 @@ function screen(fetchResponse, ImageClass = class {}, coordinates) {
             body: { ...element(), appendChild(node) { modal = node; } }
         },
         window, console: { log() {}, error() {} },
+        AbortController,
         fetch: async (url, options) => {
             if (url.startsWith('/data/parking-spots/')) {
                 return { ok: true, json: async () => coordinates === undefined
@@ -459,7 +461,7 @@ test('map layout uses the supplied lot name and capacity with a fixed header and
         assert.ok(html.includes(fragment), fragment);
     }
     assert.ok(!html.includes('95vw') && !html.includes('85vh'));
-    assert.equal((html.match(/<button /g) || []).length, 6, 'close, three map controls, search, and the explicit result action');
+    assert.equal((html.match(/<button /g) || []).length, 8, 'close, three map controls, search, result action and two mutually exclusive clear buttons');
     page.flushTimers();
     assert.equal(page.panzooms.length, 1);
     assert.equal(page.panzooms[0].options.maxScale, 5);
@@ -710,18 +712,64 @@ test('wheel and pinch zoom share mode switching, including explicit shrink at sc
     const one = {pointerId:1,button:0,...clientSpot(view)};
     const two = {...one,pointerId:2,clientX:one.clientX+40};
     view.viewport.dispatch('pointerdown', one); view.viewport.dispatch('pointerdown', two);
-    page.context.document.dispatch('pointermove', {...two,clientX:two.clientX+20});
-    view.panzoom.scale = 2.5;
-    view.element.dispatch('panzoomzoom', {detail:{originalEvent:{type:'pointermove'}}});
+    page.context.document.dispatch('pointermove', {...two,clientX:one.clientX+120});
+    assert.equal(view.panzoom.scale, 3);
     assert.equal(view.mode, 'selection');
     page.context.document.dispatch('pointermove', {...two,clientX:one.clientX+20});
-    view.panzoom.scale = 1;
-    view.element.dispatch('panzoomzoom', {detail:{originalEvent:{type:'pointermove'}}});
+    assert.equal(view.panzoom.scale, 1);
     assert.equal(view.mode, 'overview');
     page.context.document.dispatch('pointerup', two); page.context.document.dispatch('pointerup', one);
     Object.assign(view.viewport, {clientWidth:3000,clientHeight:2500}); page.context.fitInteractiveMapImage(view);
     tapMap(page, clientSpot(view)); assert.equal(view.mode, 'selection'); assert.equal(view.panzoom.scale, 1);
     view.modal.querySelector('[data-map-action="out"]').dispatch('click'); assert.equal(view.mode, 'overview');
+});
+
+test('pinch scales by distance ratio, reverses at the limits, and hands off to drag without a jump', async () => {
+    const page = screen({ok:true,json:async()=>[]}, LayoutImage);
+    await page.context.openInteractiveMap(3, 'images/img3-system.svg'); page.flushTimers();
+    const view = mapView(page);
+    const one = {pointerId:1,button:0,clientX:145,clientY:370};
+    const two = {...one,pointerId:2,clientX:245};
+    const move = x => page.context.document.dispatch('pointermove', {...two,clientX:x});
+    assert.equal(view.panzoom.options.noBind, true);
+    view.panzoom.zoom(8);
+    view.viewport.dispatch('pointerdown', one); view.viewport.dispatch('pointerdown', two);
+    move(195); assert.equal(view.panzoom.scale, 4);
+    const held = view.panzoom.getPan();
+    move(195); assert.deepEqual(view.panzoom.getPan(), held);
+    move(295); assert.equal(view.panzoom.scale, Math.min(12, view.maxScale));
+    move(400); assert.equal(view.panzoom.scale, view.maxScale);
+    move(395); assert.ok(view.panzoom.scale < view.maxScale);
+    const before = view.panzoom.getPan();
+    page.context.document.dispatch('pointerup', {...two,clientX:395});
+    page.context.document.dispatch('pointermove', one);
+    assert.deepEqual(view.panzoom.getPan(), before);
+    page.context.document.dispatch('pointermove', {...one,clientX:one.clientX+18});
+    assert.ok(view.panzoom.getPan().x > before.x);
+});
+
+test('pinch keeps the midpoint anchored and respects the limits at five starting zoom levels', async () => {
+    const page=screen({ok:true,json:async()=>[]},LayoutImage);
+    await page.context.openInteractiveMap(3,'images/img3-system.svg'); page.flushTimers();
+    const view=mapView(page), doc=page.context.document;
+    const first={pointerId:1,button:0,clientX:145,clientY:370};
+    const second={...first,pointerId:2,clientX:245};
+    for(const start of [1,2,5,8,12]) {
+        for(const ratio of [0.5,1.5]) {
+            view.panzoom.zoom(start); view.panzoom.pan(0,0);
+            const actualStart=view.panzoom.getScale();
+            view.viewport.dispatch('pointerdown',first); view.viewport.dispatch('pointerdown',second);
+            const next={...second,clientX:first.clientX+100*ratio};
+            doc.dispatch('pointermove',next);
+            const scale=view.panzoom.getScale();
+            assert.equal(scale,Math.max(1,Math.min(view.maxScale,actualStart*ratio)));
+            if(scale>1 && scale<view.maxScale) {
+                const midpoint=(first.clientX+next.clientX)/2;
+                assert.ok(Math.abs(midpoint-view.viewport.clientWidth/2-view.panzoom.getPan().x*scale)<1e-8);
+            }
+            doc.dispatch('pointerup',next); doc.dispatch('pointerup',first);
+        }
+    }
 });
 
 test('manual max scale permits small bays and closing cancels pending selection and all gesture listeners', async () => {
@@ -771,7 +819,10 @@ for(const [id,capacity] of [[1,530],[2,205],[3,706],[4,78],[5,61],[7,104]]) {
         assert.equal(view.searchNodes.action.hidden,false);
         view.searchNodes.action.dispatch('click');assert.equal(registrations,1);
         page.context.resetInteractiveMapOverview(view);
-        assert.equal(view.searchHighlight,null);assert.equal(view.searchNodes.result.hidden,true);
+        page.context.constrainInteractiveMapPan(view);
+        assert.equal(view.searchHighlight['data-search-number'],String(capacity));
+        assert.equal(view.searchNodes.result.hidden,false);
+        assert.equal(view.searchNodes.marker.hidden,false);
         assert.equal(view.mode,'overview');assert.equal(view.panzoom.scale,1);
         page.context.closeInteractiveMap();assert.equal(page.pendingFrames(),0);
     });
@@ -815,7 +866,7 @@ test('search fetch failure preserves safe old map, reports inline, and restores 
     assert.equal(view.searchNodes.result.hidden,true);assert.equal(view.searchHighlight,null);
 });
 
-test('pending search rejects double submit and cannot leak into a later lot or appear after reset',async()=>{
+test('pending search rejects double submit and cannot leak into a later lot',async()=>{
     let pending=false,resolveRequest,calls=0;
     const page=screen(async()=>{calls++;if(pending)return new Promise(resolve=>resolveRequest=resolve);return{ok:true,json:async()=>[]};},LayoutImage);
     registeredLot(page,5,61);await page.context.openInteractiveMap(5,'images/img5.jpg');page.flushTimers();const old=mapView(page);
@@ -828,7 +879,7 @@ test('pending search rejects double submit and cannot leak into a later lot or a
     const current=mapView(page);assert.equal(current.lotId,'4');assert.equal(current.selectedNumber,null);
     await submitSearch(page,current,1);
     page.context.resetInteractiveMapOverview(current);page.flushFrames();
-    assert.equal(current.selectedNumber,null);assert.equal(current.searchHighlight,null);
+    assert.equal(current.selectedNumber,1);assert.equal(current.searchHighlight['data-search-number'],'1');
 });
 
 test('search highlight and result survive rotation, while composition Enter and field clicks cannot select bays',async()=>{
@@ -898,12 +949,121 @@ test('normal cards hide only the legacy entry while retaining both original clic
     assert.equal(numberLot,5);assert.equal(mapLot,5);
 });
 
-test('reset during a delayed search invalidates the response and permits a new search',async()=>{
+test('overview during a delayed search preserves the result when it arrives without recentering',async()=>{
     let deferred=false,resolveResponse;
     const page=screen(async()=>deferred?new Promise(resolve=>resolveResponse=resolve):{ok:true,json:async()=>[]},LayoutImage);
     registeredLot(page,2,205);await page.context.openInteractiveMap(2,'images/img2.jpg');page.flushTimers();const view=mapView(page);
     deferred=true;view.searchNodes.input.value='100';const pending=page.context.searchInteractiveMap(view);await Promise.resolve();
     page.context.resetInteractiveMapOverview(view);resolveResponse({ok:true,json:async()=>[]});await pending;
-    page.flushFrames();page.flushFrames();assert.equal(view.selectedNumber,null);assert.equal(view.searchHighlight,null);
+    page.flushFrames();page.flushFrames();assert.equal(view.selectedNumber,100);assert.ok(view.searchHighlight);
+    assert.equal(view.mode,'overview');assert.equal(view.panzoom.scale,1);
     deferred=false;await submitSearch(page,view,128);assert.equal(view.selectedNumber,128);
+});
+
+test('invalid input keeps the last result and its status is refreshed without another search',async()=>{
+    let rows=[];
+    const page=screen(async()=>({ok:true,json:async()=>rows}),LayoutImage);
+    registeredLot(page,1,530);await page.context.openInteractiveMap(1,'images/img1.jpg');page.flushTimers();
+    const view=mapView(page);
+    await submitSearch(page,view,150);
+    page.context.resetInteractiveMapOverview(view);
+    await submitSearch(page,view,999);
+    assert.equal(view.selectedNumber,150);
+    assert.match(view.searchNodes.title.textContent,/150番/);
+    assert.match(view.searchNodes.error.textContent,/999番はありません/);
+    rows=[{lot_id:'1',spot_number:150,status:'occupied',end_time:'15:30'}];
+    page.flushTimers();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(view.searchNodes.state.textContent,/使用中.*15:30/);
+    assert.equal(view.searchNodes.action.hidden,true);
+    assert.equal(view.panzoom.scale,1);
+    page.context.closeInteractiveMap();assert.equal(page.pendingTimers(),0);
+});
+
+test('clear cancels a pending search without changing the zoom, mode or map center after card resize', async () => {
+    let deferred=false, resolveResponse;
+    const page=screen(async()=>deferred?new Promise(resolve=>resolveResponse=resolve):{ok:true,json:async()=>[]},LayoutImage);
+    registeredLot(page,1,530);await page.context.openInteractiveMap(1,'images/img1.jpg');page.flushTimers();
+    const view=mapView(page);
+    Object.defineProperty(view.viewport,'clientHeight',{get:()=>view.searchNodes.result.hidden?320:250});
+    await submitSearch(page,view,150);
+    view.panzoom.pan(15, 8);
+    const {x,y}=view.panzoom.getPan(), fit=view.fitScale, scale=view.panzoom.getScale();
+    deferred=true; view.searchNodes.input.value='151'; const pending=page.context.searchInteractiveMap(view);
+    view.modal.querySelector('.map-search-clear-result').dispatch('click');
+    resolveResponse({ok:true,json:async()=>[]}); await pending; page.flushFrames(); page.flushFrames();
+    assert.equal(view.searchNodes.input.value,'');
+    assert.equal(view.searchNodes.result.hidden,true);
+    assert.equal(view.searchNodes.marker.hidden,true);
+    assert.equal(view.searchNodes.error.hidden,true);
+    assert.equal(view.selectedNumber,null);
+    assert.equal(view.searchHighlight,null);
+    assert.equal(view.mode,'selection');
+    assert.equal(view.panzoom.getScale(),scale);
+    const pan=view.panzoom.getPan();
+    assert.ok(Math.abs(pan.x/view.fitScale-x/fit)<1e-8 && Math.abs(pan.y/view.fitScale-y/fit)<1e-8);
+    deferred=false; await submitSearch(page,view,151); assert.equal(view.selectedNumber,151);
+});
+
+test('clear buttons depend on digits, including before search and when a number does not exist', async () => {
+    const page = screen({ ok: true, json: async () => [] }, LayoutImage);
+    registeredLot(page, 1, 530);
+    await page.context.openInteractiveMap(1, 'images/img1.jpg'); page.flushTimers();
+    const view = mapView(page), { input, error, clearInput, clearResult } = view.searchNodes;
+    assert.ok(clearInput.hidden && clearResult.hidden);
+    await submitSearch(page, view, '');
+    assert.equal(error.textContent, '駐車枠番号を入力してください。');
+    assert.ok(clearInput.hidden && clearResult.hidden);
+    for (const [value, hidden] of [['　 ', true], ['abc', true], ['１２８', false], ['999', false]]) {
+        input.value = value; input.dispatch('input');
+        assert.equal(clearInput.hidden, hidden);
+        assert.equal(clearResult.hidden, true);
+    }
+    await submitSearch(page, view, 999);
+    assert.match(error.textContent, /999番はありません/);
+    assert.equal(clearInput.hidden, false);
+    await submitSearch(page, view, 150);
+    page.context.resetInteractiveMapOverview(view);
+    assert.equal(input.value, '150');
+    assert.ok(clearInput.hidden && !clearResult.hidden);
+});
+
+test('manually removing the digits clears results and preserves the map', async () => {
+    const page = screen({ ok: true, json: async () => [] }, LayoutImage);
+    registeredLot(page, 1, 530);
+    await page.context.openInteractiveMap(1, 'images/img1.jpg'); page.flushTimers();
+    const view = mapView(page), nodes = view.searchNodes;
+    await submitSearch(page, view, 150);
+    const { mode } = view, scale = view.panzoom.getScale(), pan = view.panzoom.getPan();
+    nodes.input.value = ''; nodes.input.dispatch('input');
+    assert.equal(view.selectedNumber, null);
+    assert.equal(view.searchHighlight, null);
+    assert.ok(nodes.marker.hidden && nodes.result.hidden && nodes.clearInput.hidden && nodes.clearResult.hidden);
+    assert.equal(view.mode, mode);
+    assert.equal(view.panzoom.getScale(), scale);
+    assert.deepEqual(view.panzoom.getPan(), pan);
+});
+
+test('deleting the input during an editable pending search aborts it and ignores the late response', async () => {
+    let resolvePending, signal;
+    const page = screen(async (url, options) => {
+        if (resolvePending === undefined && options?.signal) {
+            signal = options.signal;
+            return new Promise(resolve => { resolvePending = resolve; });
+        }
+        return { ok: true, json: async () => [] };
+    }, LayoutImage);
+    registeredLot(page, 1, 530);
+    await page.context.openInteractiveMap(1, 'images/img1.jpg'); page.flushTimers();
+    const view = mapView(page), nodes = view.searchNodes;
+    nodes.input.value = '150';
+    const pending = page.context.searchInteractiveMap(view);
+    assert.ok(view.searchPending && !nodes.input.readOnly && !nodes.clearInput.hidden);
+    nodes.input.value = ''; nodes.input.dispatch('input');
+    assert.ok(signal.aborted && !view.searchPending && !nodes.submit.disabled);
+    resolvePending({ ok: true, json: async () => [] });
+    await pending; page.flushFrames(); page.flushFrames();
+    assert.equal(view.selectedNumber, null);
+    assert.equal(view.searchHighlight, null);
+    assert.ok(nodes.result.hidden && nodes.clearInput.hidden && nodes.clearResult.hidden);
 });
