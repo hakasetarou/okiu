@@ -949,6 +949,80 @@ test('normal cards hide only the legacy entry while retaining both original clic
     assert.equal(numberLot,5);assert.equal(mapLot,5);
 });
 
+test('list cards use real availability, preserve the low boundary and sort full lots last', () => {
+    const { context } = screen();
+    const container = context.document.getElementById('parkingLots');
+    const cards = [];
+    container.appendChild = card => cards.push(card);
+    context.document.getElementById('parking-card-template').content = { cloneNode: () => context.document.createElement('div') };
+    vm.runInContext(`parkingData = [
+        {id:2,capacity:205,available:0},{id:1,capacity:530,available:1},{id:3,capacity:706,available:1},
+        {id:4,capacity:78,available:78},{id:5,capacity:200,available:41},{id:7,capacity:200,available:42},
+        {id:9,capacity:0,available:0},{id:10,capacity:4,available:-1},{id:11,available:0},{id:12,capacity:4,available:5}
+    ];`, context);
+    context.renderParkingLots();
+    const texts = selector => cards.map(card => card.querySelector(selector).textContent);
+    assert.deepEqual(texts('.lot-status'), ['残りわずか','残りわずか','空きあり','残りわずか','空きあり',
+        '空き状況不明','空き状況不明','空き状況不明','空き状況不明','満車']);
+    assert.deepEqual(texts('.progress-label').slice(0,5), ['99.8% 使用中','99.9% 使用中','0% 使用中','80% 使用中','79% 使用中']);
+    assert.equal(texts('.progress-label').at(-1), '100% 使用中');
+    assert.equal(texts('.available-count')[5], '—');
+    context.updateStats();
+    for (const id of ['availableSpaces','totalSpaces','occupancyRate']) assert.equal(context.document.getElementById(id).textContent, '—');
+});
+
+test('manual refresh blocks repeated requests and records time only on success', async () => {
+    const requests = [];
+    const { context } = screen((url, options) => new Promise(resolve => requests.push({ url, options, resolve })));
+    context.renderParkingLots = () => {};
+    const node = id => context.document.getElementById(id);
+    const data = available => ({ ok: true, json: async () => [{ id: 1, capacity: 530, available }] });
+    const first = context.refreshParkingData();
+    await context.refreshParkingData();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, '/api/parking-data');
+    assert.equal(requests[0].options.cache, 'no-store');
+    assert.equal(node('refreshParkingButton').textContent, '更新中…');
+    assert.equal(node('refreshParkingButton').disabled, true);
+    requests[0].resolve(data(1)); await first;
+    const firstTime = node('lastUpdated').datetime;
+    assert.ok(firstTime);
+    assert.equal(node('occupancyRate').textContent, '99.8%');
+    context.refreshUI();
+    assert.equal(node('lastUpdated').datetime, firstTime);
+    const failed = context.refreshParkingData();
+    requests[1].resolve({ ok: false }); await failed;
+    assert.equal(node('availableSpaces').textContent, 1);
+    assert.equal(node('lastUpdated').datetime, firstTime);
+    assert.match(node('parkingRefreshMessage').textContent, /前回の取得情報/);
+    assert.equal(node('refreshParkingButton').disabled, false);
+    const retry = context.refreshParkingData();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    requests[2].resolve(data(3)); await retry;
+    assert.equal(node('availableSpaces').textContent, 3);
+    assert.ok(node('lastUpdated').datetime > firstTime);
+    assert.equal(node('parkingRefreshMessage').hidden, true);
+});
+
+test('older list responses cannot replace a newer fetch or update a logged-out screen', async () => {
+    const requests = [];
+    const { context } = screen(() => new Promise(resolve => requests.push(resolve)));
+    context.renderParkingLots = () => {};
+    const data = available => ({ ok: true, json: async () => [{ id: 1, capacity: 530, available }] });
+    const old = context.refreshParkingData();
+    const newer = context.refreshParkingData(true);
+    requests[1](data(4)); await newer;
+    requests[0](data(1)); await old;
+    const node = id => context.document.getElementById(id);
+    assert.equal(node('availableSpaces').textContent, 4);
+    const lastTime = node('lastUpdated').datetime;
+    const pending = context.refreshParkingData();
+    vm.runInContext('currentUser = null;', context);
+    requests[2](data(5)); await pending;
+    assert.equal(node('availableSpaces').textContent, 4);
+    assert.equal(node('lastUpdated').datetime, lastTime);
+});
+
 test('overview during a delayed search preserves the result when it arrives without recentering',async()=>{
     let deferred=false,resolveResponse;
     const page=screen(async()=>deferred?new Promise(resolve=>resolveResponse=resolve):{ok:true,json:async()=>[]},LayoutImage);

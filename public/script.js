@@ -9,6 +9,8 @@ const PARKING_LAYOUT_VERSIONS = { 1: 4, 2: 2, 3: 1, 4: 1, 5: 2, 7: 2 };
 const SHOW_LEGACY_NUMBER_ENTRY = false;
 
 let parkingData = [];
+let activeParkingRefresh = null;
+let lastParkingDataAt = null;
 let currentUser = null;
 let myParkingInfo = null;
 let latestMapStatus = null;
@@ -200,18 +202,68 @@ function showMainSystem() {
 async function initializeSystem() {
     if (!currentUser) return;
     document.getElementById('userInfo').textContent = `ようこそ、${currentUser.name} さん`;
+    await refreshParkingData(true);
+}
 
+async function refreshParkingData(replacePending = false) {
+    if (!currentUser || (activeParkingRefresh && !replacePending)) return;
+    const user = currentUser;
+    const request = {};
+    activeParkingRefresh = request;
+    const isCurrent = () => activeParkingRefresh === request && user === currentUser;
+    const button = document.getElementById('refreshParkingButton');
+    const message = document.getElementById('parkingRefreshMessage');
+    const showMessage = text => {
+        message.textContent = text;
+        message.hidden = !text;
+    };
+    button.disabled = true;
+    button.textContent = '更新中…';
+    showMessage('');
     try {
-        parkingData = await apiRequest('/api/parking-data');
+        const response = await fetch(API_BASE_URL + '/api/parking-data', { cache: 'no-store' });
+        if (!response.ok) throw new Error('駐車情報を取得できませんでした。');
+        const data = await response.json();
+        if (!isCurrent()) return;
+        if (!Array.isArray(data) || !data.length || data.some(lot => !lot || !Number.isSafeInteger(lot.id) || lot.id < 1)) {
+            throw new Error('駐車情報の形式が正しくありません。');
+        }
+        parkingData = data;
+        lastParkingDataAt = new Date();
+        const clock = document.getElementById('lastUpdated');
+        clock.textContent = `最終取得：${lastParkingDataAt.toLocaleTimeString('ja-JP', { hour12: false })}`;
+        clock.setAttribute('datetime', lastParkingDataAt.toISOString());
         refreshUI();
-    } catch (error) {
-        showError('駐車データの取得に失敗しました。');
+        if (data.some(lot => parkingLotCounts(lot).free === null)) showMessage('一部の空き情報を確認できません。');
+    } catch {
+        if (isCurrent()) showMessage(lastParkingDataAt
+            ? '更新できませんでした。前回の取得情報を表示しています。'
+            : '駐車情報を取得できませんでした。「更新」で再試行してください。');
+    } finally {
+        if (activeParkingRefresh === request) {
+            activeParkingRefresh = null;
+            button.disabled = false;
+            button.textContent = '更新';
+        }
     }
 }
 
 // =================================================================================
 // 駐車場関連の処理 (テンプレート利用版：HTMLタグなし)
 // =================================================================================
+function parkingLotCounts({ capacity, available }) {
+    const total = Number.isSafeInteger(capacity) && capacity > 0 ? capacity : null;
+    const free = total !== null && Number.isSafeInteger(available) && available >= 0 && available <= total ? available : null;
+    return { total, free, usage: free === null ? null : (total - free) / total };
+}
+
+function parkingUsageLabel({ usage, free }) {
+    if (usage === null) return '—';
+    const rounded = Math.round(usage * 100);
+    if (free > 0 && rounded === 100) return `${Math.min(99.9, Math.round(usage * 1000) / 10)}%`;
+    return `${rounded}%`;
+}
+
 function renderParkingLots() {
     const container = document.getElementById('parkingLots');
     const template = document.getElementById('parking-card-template');
@@ -226,7 +278,7 @@ function renderParkingLots() {
 
     // 1. 駐車場を「空きあり」と「満車」に仕分ける
     parkingData.forEach(lot => {
-        if (lot.available <= 0) {
+        if (parkingLotCounts(lot).free === 0) {
             fullLots.push(lot); // 満車ならこっち
         } else {
             availableLots.push(lot); // 空きがあればこっち
@@ -244,24 +296,25 @@ function renderParkingLots() {
         const clone = template.content.cloneNode(true);
         const cardElement = clone.querySelector('.parking-lot');
 
-        // --- 計算ロジック ---
-        const used = lot.capacity - lot.available;
-        let percentage = Math.round((used / lot.capacity) * 100);
-        if (isNaN(percentage)) percentage = 0;
+        const counts = parkingLotCounts(lot);
 
         // --- 色とテキストの決定 ---
         let headerColorClass = 'header-green';
         let barColorClass = 'bg-green';
         let statusText = '空きあり';
 
-        if (percentage >= 100) {
+        if (counts.free === null) {
+            headerColorClass = 'header-unknown';
+            statusText = '空き状況不明';
+        } else if (counts.free === 0) {
             headerColorClass = 'header-red';
             barColorClass = 'bg-red';
             statusText = '満車';
             // 満車時の半透明処理
             cardElement.style.opacity = '0.5';
             cardElement.style.filter = 'grayscale(30%)';
-        } else if (percentage >= 80) {
+        } else if (counts.usage >= 0.795) {
+            // 従来の「整数に丸めて80%以上」と同じ境界。
             headerColorClass = 'header-orange';
             barColorClass = 'bg-orange';
             statusText = '残りわずか';
@@ -274,18 +327,20 @@ function renderParkingLots() {
         header.classList.add(headerColorClass);
 
         // 駐車場名と状態
-        clone.querySelector('.lot-name').textContent = lot.name;
+        const name = typeof lot.name === 'string' && lot.name.trim() ? lot.name : `第${lot.id}駐車場`;
+        clone.querySelector('.lot-name').textContent = name;
+        clone.querySelector('.lot-provisional').hidden = ![3, 7].includes(Number(lot.id)) || name.includes('暫定');
         clone.querySelector('.lot-status').textContent = statusText;
 
         // 台数情報
-        clone.querySelector('.available-text').textContent = `空き: ${lot.available}台`;
-        clone.querySelector('.total-text').textContent = `総数: ${lot.capacity}台`;
+        clone.querySelector('.available-count').textContent = counts.free ?? '—';
+        clone.querySelector('.total-text').textContent = `総数: ${counts.total ?? '—'}台`;
 
 // ★ プログレスバー（bar）の設定
         const bar = clone.querySelector('.progress-bar');
-        bar.style.width = `${percentage}%`;
-        bar.textContent = `${percentage}% 使用中`;
+        bar.style.width = `${(counts.usage ?? 0) * 100}%`;
         bar.classList.add(barColorClass);
+        clone.querySelector('.progress-label').textContent = counts.usage === null ? '使用率 —' : `${parkingUsageLabel(counts)} 使用中`;
 
         // =========================================================
         // 【1 と 3 の実装】カード自体へのクリックを無効にし、2つのボタンを追加する
@@ -388,17 +443,13 @@ function showLotDetail(lotId) {
 }
 
 function updateStats() {
-    const totals = parkingData.reduce((acc, lot) => {
-        acc.capacity += lot.capacity;
-        acc.available += lot.available;
-        return acc;
-    }, { capacity: 0, available: 0 });
-
-    const occupancyRate = totals.capacity > 0 ? Math.round(((totals.capacity - totals.available) / totals.capacity) * 100) : 0;
-    document.getElementById('totalSpaces').textContent = totals.capacity;
-    document.getElementById('availableSpaces').textContent = totals.available;
-    document.getElementById('occupancyRate').textContent = `${occupancyRate}%`;
-    document.getElementById('lastUpdated').textContent = `最終更新: ${new Date().toLocaleTimeString('ja-JP')}`;
+    const counts = parkingData.map(parkingLotCounts);
+    const sum = key => counts.length && counts.every(lot => lot[key] !== null)
+        ? counts.reduce((total, lot) => total + lot[key], 0) : null;
+    const totals = parkingLotCounts({ capacity: sum('total'), available: sum('free') });
+    document.getElementById('totalSpaces').textContent = totals.total ?? '—';
+    document.getElementById('availableSpaces').textContent = totals.free ?? '—';
+    document.getElementById('occupancyRate').textContent = parkingUsageLabel(totals);
 }
 // ウィジェットの開閉を切り替える関数
 function toggleParkingStatus() {
@@ -471,8 +522,7 @@ async function processSpaceCheckin(lotId, spaceId, endTimeToSend) {
 
         closeInteractiveMap();
         displayMyParkingStatus();
-        parkingData = await apiRequest('/api/parking-data');
-        refreshUI();
+        await refreshParkingData(true);
 
     } catch (error) {
         console.error('Checkin failed:', error);
@@ -507,8 +557,7 @@ async function executeCheckout() {
         closeInteractiveMap();
 
         // 画面の数字などを最新にする
-        parkingData = await apiRequest('/api/parking-data');
-        refreshUI();
+        await refreshParkingData(true);
 
     } catch (error) {
         // エラーは apiRequest 内で表示されるので、ここでは何もしない（ログだけ）
@@ -751,6 +800,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
 
+
+    document.getElementById('refreshParkingButton')?.addEventListener('click', () => refreshParkingData());
 
     // 駐車状況の出庫ボタンは、起動時に一度だけ設定する。
     const mainCheckoutButton = document.getElementById('mainCheckoutButton');

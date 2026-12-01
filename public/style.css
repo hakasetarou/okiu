@@ -754,6 +754,59 @@ body {
     fill: rgba(231, 76, 60, 0.7);
 }
 
+/* 駐車場一覧の文字と余白だけを調整する。 */
+#mainSystem .last-updated { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 2px 8px; }
+#mainSystem #refreshParkingButton {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 4px 10px;
+    border: 1px solid white;
+    border-radius: 20px;
+    background: rgba(255,255,255,0.2);
+    color: white;
+    cursor: pointer;
+    font-weight: bold;
+}
+#mainSystem #refreshParkingButton:disabled { cursor: wait; opacity: 0.8; }
+#mainSystem #parkingRefreshMessage { margin-top: 4px; font-size: 0.9rem; }
+#mainSystem #availableSpaces { font-size: 2.2em; font-weight: 800; }
+#mainSystem .available-count { font-size: 1.08em; font-weight: 800; }
+#mainSystem .lot-provisional { font-size: 0.75rem; white-space: nowrap; }
+#mainSystem .header-unknown { background-color: var(--dark-text); }
+#mainSystem .progress-track { position: relative; }
+#mainSystem .progress-label {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #161616;
+    font-size: 0.8rem;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+}
+#mainSystem .card-actions .btn-map { min-height: 44px; }
+
+/* 固定パネルを開いても、一覧の末尾までスクロールできるようにする。 */
+#mainSystem { --parking-details-height: min(320px, 45vh); }
+#mainSystem #myParkingStatus.expanded .widget-body { max-height: var(--parking-details-height); overflow-y: auto; }
+#mainSystem .container:has(#myParkingStatus.expanded:not(.hidden)) { padding-bottom: calc(var(--parking-details-height) + 12px); }
+
+@media (max-width: 768px) {
+    #mainSystem .stats-bar { flex-direction: row; align-items: center; gap: 4px; padding: 10px 6px; }
+    #mainSystem .stat-item { flex: 1; min-width: 0; font-size: 0.85rem; }
+    #mainSystem .stat-number { font-size: 1.65em; }
+    #mainSystem #availableSpaces { font-size: 2.04rem; }
+    #mainSystem #parkingLots { gap: 12px; padding: 14px 10px; }
+    #mainSystem .parking-lot { margin-bottom: 0; }
+    #mainSystem .card-header { padding: 10px 14px; gap: 6px; }
+    #mainSystem .card-body { padding: 12px 14px; }
+    #mainSystem .stats-row { gap: 6px; margin-bottom: 6px; }
+    #mainSystem .progress-track { margin-bottom: 4px; }
+    #mainSystem .card-actions { margin-top: 0; padding-top: 8px; }
+    #mainSystem .user-info { max-width: calc(100% - 140px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
 /* ========================================================= */
 /* 全画面マップ専用のスタイル（古い画面のCSSとは完全に独立） */
 /* ========================================================= */
