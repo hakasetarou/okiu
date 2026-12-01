@@ -1,38 +1,20 @@
 // 実Edge・実Panzoomによる確認。DBは読み書きせず、架空データだけを使う。
-// node tests/helpers/numbered-diagram-browser-check.cjs <Panzoom 4.5.1 JS> [変更前publicの保存先]
+// node tests/helpers/integrated-map-browser-check.cjs [Panzoom 4.5.1 JS] [変更前のpublicフォルダー]
 const express = require('express');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
-const library = process.argv[2], baseline = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : null;
+const [library = path.join(__dirname, '../vendor/panzoom-4.5.1/panzoom.min.js'), baseline] =
+    process.argv.slice(2).filter(arg => !arg.startsWith('--'));
 if (!library || !fs.existsSync(library)) throw new Error('確認用のPanzoom 4.5.1のファイルを指定してください。');
-const artifacts = path.join(root, process.env.MAP_QA_ARTIFACTS || 'artifacts/integrated-map');
+const artifacts = path.resolve(root, process.env.MAP_QA_ARTIFACTS || 'artifacts/integrated-map');
 fs.mkdirSync(artifacts, { recursive: true });
 const app = express();
-const counts = { 1:530, 2:205, 3:706, 4:78, 5:61, 7:104 };
-const images = { 1:'img1.jpg', 2:'img2-system.svg', 3:'img3-system.svg', 4:'img4.jpg', 5:'img5.jpg', 7:'img7-system.svg' };
-const lots = Object.entries(counts).map(([id, capacity]) => ({ id:Number(id), name:`第${id}駐車場`, capacity,
-    available:capacity-1, imageUrl:`/images/${images[id]}`,
-    spaces:Array.from({length:capacity},(_,i)=>({id:i+1,isParked:i===1,endTime:i===1?'15:30':null})) }));
-let parking = null;
-app.use(express.json());
+const { mountMockParkingApi } = require('./mock-parking-api.cjs');
+const { lots } = mountMockParkingApi(app, 'map-search-browser-test');
 app.get('/panzoom.js', (req,res)=>res.type('js').send(fs.readFileSync(library)));
-app.get('/api/parking-data',(req,res)=>res.json(lots));
-app.get('/api/parking/status',(req,res)=>res.json(lots.flatMap(l=>l.spaces.map(s=>({lot_id:String(l.id),spot_number:s.id,status:s.isParked?'occupied':'available'})))));
-app.post('/api/parking/checkin',(req,res)=>{
-    const {lotId,spaceId,endTime}=req.body;
-    const lot=lots.find(l=>l.id===Number(lotId)), space=lot?.spaces.find(s=>s.id===Number(spaceId));
-    if(!space||space.isParked||parking) return res.status(409).json({message:'確認用：使用中です。'});
-    parking={lot_id:lot.id,space_id:space.id,estimated_end_time:endTime,start_time:new Date().toISOString()};
-    space.isParked=true;space.endTime=endTime;lot.available--;res.json(parking);
-});
-app.post('/api/parking/checkout',(req,res)=>{
-    if(parking){const lot=lots.find(l=>l.id===parking.lot_id),space=lot.spaces.find(s=>s.id===parking.space_id);space.isParked=false;space.endTime=null;lot.available++;}
-    parking=null;res.json({message:'確認用：出庫しました。'});
-});
-app.use('/api',(req,res)=>res.status(404).json({message:'確認用サーバーです。'}));
 app.get('/qa',(req,res)=>{
     const before=req.query.before==='1';
     const dir=before&&baseline?baseline:path.join(root,'public');

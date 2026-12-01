@@ -5,37 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const app = express();
 const root = path.resolve(__dirname, '../..');
+const library = path.resolve(__dirname, '../vendor/panzoom-4.5.1/panzoom.min.js');
+app.get('/panzoom.js', (req, res) => res.type('js').sendFile(library));
 const baseline = process.argv[2] ? path.resolve(process.argv[2]) : null;
-const counts = { 1: 530, 2: 205, 3: 706, 4: 78, 5: 61, 7: 104 };
-const images = { 1: 'img1.jpg', 2: 'img2-system.svg', 3: 'img3-system.svg', 4: 'img4.jpg', 5: 'img5.jpg', 7: 'img7-system.svg' };
-const lots = Object.entries(counts).map(([id, capacity]) => ({
-    id: Number(id), name: `第${id}駐車場`, capacity, available: capacity - 1,
-    imageUrl: `/images/${images[id]}`,
-    spaces: Array.from({ length: capacity }, (_, i) => ({ id: i + 1, isParked: i === 1, endTime: i === 1 ? '15:30' : null }))
-}));
-let parking = null;
-app.use(express.json());
-app.get('/api/parking-data', (req, res) => res.json(lots));
-app.get('/api/parking/status', (req, res) => res.json(lots.flatMap(l => l.spaces.map(s => ({
-    lot_id: String(l.id), spot_number: s.id, status: s.isParked ? 'occupied' : 'available'
-})))));
-app.post('/api/parking/checkin', (req, res) => {
-    const { lotId, spaceId, endTime } = req.body;
-    const lot = lots.find(l => l.id === Number(lotId));
-    const space = lot?.spaces.find(s => s.id === Number(spaceId));
-    if (parking || !space || space.isParked) return res.status(409).json({ message: '確認用：この枠には登録できません。' });
-    parking = { lot_id: lot.id, space_id: space.id, estimated_end_time: endTime, start_time: new Date().toISOString() };
-    space.isParked = true; space.endTime = endTime; lot.available--;
-    res.json(parking);
-});
-app.post('/api/parking/checkout', (req, res) => {
-    if (parking) {
-        const lot = lots.find(l => l.id === parking.lot_id), space = lot.spaces.find(s => s.id === parking.space_id);
-        space.isParked = false; space.endTime = null; lot.available++;
-    }
-    parking = null; res.json({ message: '確認用：出庫しました。' });
-});
-app.use('/api', (req, res) => res.status(404).json({ message: '表示確認用サーバーです。' }));
+const { mountMockParkingApi, counts } = require('./mock-parking-api.cjs');
+const { lots, getParking } = mountMockParkingApi(app, 'diagram-preview');
+
 app.get('/review', (req, res) => res.send(`<!doctype html><html lang="ja"><meta charset="utf-8"><title>番号付き図面の比較（DB未接続）</title>
 <style>body{font:16px system-ui;background:#eef2f5;margin:16px}nav{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}iframe{border:1px solid #aab7c2;height:780px;background:white;max-width:100%}main{display:flex;gap:16px;flex-wrap:wrap}h2{font-size:18px}button,select{font:inherit;padding:6px}</style>
 <h1>番号付き図面の比較</h1><p>架空の利用者・空き状況を使用する確認ページです。DBには接続しません。</p>
@@ -47,12 +22,13 @@ app.get('/review', (req, res) => res.send(`<!doctype html><html lang="ja"><meta 
 function serveApp(req, res, old) {
     if (old && !baseline) return res.status(404).send('変更前との比較には、起動時に変更前ファイルのディレクトリを指定してください。');
     const dir = old ? baseline : path.join(root, 'public');
-    let html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
+    let html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8')
+        .replace('https://unpkg.com/@panzoom/panzoom@4.5.1/dist/panzoom.min.js', '/panzoom.js');
     const id = counts[Number(req.query.lot)] ? Number(req.query.lot) : 2;
     const zoom = req.query.zoom === '1';
     const seed = `<script>document.addEventListener('DOMContentLoaded',async()=>{
         currentUser={studentId:'diagram-preview',name:'表示確認用（DB未接続）'};
-        parkingData=${JSON.stringify(lots)};myParkingInfo=null;
+        parkingData=${JSON.stringify(lots)};myParkingInfo=${JSON.stringify(getParking())};
         loginScreen.classList.add('hidden');mainSystem.classList.remove('hidden');refreshUI();
         await showLotDetail(${id});
         if(${zoom}){openImageZoomModal(${JSON.stringify(lots.find(l => l.id === id).imageUrl)});}

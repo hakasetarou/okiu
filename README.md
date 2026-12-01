@@ -3,6 +3,8 @@
 
 ## 起動
 
+スマートフォンで画面と操作を試す場合は、DB未接続の[スマートフォン確認環境](docs/integrated-map.md#スマートフォン実機での確認)を使います。PC内は `npm.cmd run preview`、同じ家庭内Wi-Fiは `npm.cmd run preview:lan` です。確認用サーバーはポート5180を使用します。
+
 WindowsのPowerShellでは、次のコマンドを使います。
 
 ```powershell

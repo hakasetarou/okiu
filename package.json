@@ -1,6 +1,8 @@
 {
   "scripts": {
     "start": "node server.js",
+    "preview": "node scripts/phone-preview.cjs",
+    "preview:lan": "node scripts/phone-preview.cjs --lan",
     "migrate": "node scripts/migrate.js",
     "build:lot1-map": "node scripts/build-lot1-map.js",
     "build:lot2-map": "node scripts/build-lot2-map.js",

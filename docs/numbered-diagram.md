@@ -114,10 +114,10 @@ node tests/helpers/numbered-diagram-preview.cjs "$env:TEMP\kari-autozoom-baselin
 実行用スクリプト：
 
 ```powershell
-node tests/helpers/numbered-diagram-browser-check.cjs "$env:TEMP\kari-autozoom-browser\panzoom-4.5.1.min.js" "$env:TEMP\kari-autozoom-baseline-20261111"
+node tests/helpers/numbered-diagram-browser-check.cjs
 ```
 
-引数のJSは、アプリが既に利用しているPanzoom 4.5.1と同じ配信ファイルを一時保存したものです。変更前ファイルの引数は省略できます。結果と画面画像は`artifacts/numbered-autozoom/`に出力します。`comparison.html`で改善前後を比較できます。
+Panzoom 4.5.1は `tests/vendor/panzoom-4.5.1/` の同梱版を使用します。従来どおり第1引数でPanzoom、第2引数で変更前の `public` フォルダーを指定できます。結果と画面画像は `artifacts/numbered-autozoom/` に出力します。既存の比較記録を保持する場合は `MAP_QA_ARTIFACTS` 環境変数で別の出力先を選べます。
 
 実ブラウザを使った自動確認と画面画像の確認を実施しました。手動のPC操作、iPhone/Safari・Android/Chromeの実機の指操作、屋外での読みやすさ・実機での描画速度、実DBに対する登録・出庫は未確認です。
 
