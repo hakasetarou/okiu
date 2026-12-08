@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { lotIds, spotFile, validateSpots, rowSpots } = require('../public/parking-map-data');
 const { buildSpots } = require('../scripts/build-lot1-map');
 
-test('seventh-lot provisional map has 104 consecutive bays including the two added areas without overlaps', () => {
+test('seventh-lot map has 104 consecutive bays including the two added areas without overlaps', () => {
     const spots = validateSpots(JSON.parse(fs.readFileSync('public/data/parking-spots/lot-7.json', 'utf8')), 104);
     const numbering = JSON.parse(fs.readFileSync('docs/lot-7-renumbering-v2.json', 'utf8'));
     const numberMap = new Map(numbering.mappings.map(row => [row.oldNumber, row.newNumber]));
@@ -79,12 +79,13 @@ test('seventh-lot area numbering preserves every existing polygon and connects t
     }
 });
 
-test('seventh-lot display image retains the original diagram and marks the provisional capacity', () => {
+test('seventh-lot display image retains the original diagram and shows the configured capacity', () => {
     const svg = fs.readFileSync('public/images/img7-system.svg', 'utf8');
     const embedded = /href="data:image\/jpeg;base64,([A-Za-z0-9+/=]+)"/.exec(svg);
     assert.ok(embedded);
     assert.deepEqual(Buffer.from(embedded[1], 'base64'), fs.readFileSync('public/images/img7.jpg'));
-    assert.ok(svg.includes('第7駐車場（暫定104台）'));
+    assert.ok(svg.includes('第7駐車場（104台）'));
+    assert.doesNotMatch(svg, /暫定/);
     assert.ok(svg.includes('viewBox="0 0 951 765"'));
     assert.ok(svg.includes('<rect x="0" y="0" width="360" height="30" fill="white"/>'));
     const spots = JSON.parse(fs.readFileSync('public/data/parking-spots/lot-7.json', 'utf8'));
@@ -130,7 +131,7 @@ test('fourth-lot map covers 78 consecutive bays, folds paired rows, and excludes
     }
 });
 
-test('third-lot provisional map has 706 consecutive non-overlapping bays including the split and additions', () => {
+test('third-lot map has 706 consecutive non-overlapping bays including the split and additions', () => {
     const spots = validateSpots(JSON.parse(fs.readFileSync('public/data/parking-spots/lot-3.json', 'utf8')), 706);
     assert.deepEqual(spots.map(spot => spot.id), Array.from({ length: 706 }, (_, i) => i + 1));
     function contains(polygon, [x, y]) {
@@ -166,12 +167,13 @@ test('third-lot provisional map has 706 consecutive non-overlapping bays includi
     }
 });
 
-test('third-lot display image retains the source diagram and marks the provisional capacity', () => {
+test('third-lot display image retains the source diagram and shows the configured capacity', () => {
     const svg = fs.readFileSync('public/images/img3-system.svg', 'utf8');
     const embedded = /href="data:image\/jpeg;base64,([A-Za-z0-9+/=]+)"/.exec(svg);
     assert.ok(embedded);
     assert.deepEqual(Buffer.from(embedded[1], 'base64'), fs.readFileSync('public/images/img3.jpg'));
-    assert.ok(svg.includes('第3駐車場（暫定706台）'));
+    assert.ok(svg.includes('第3駐車場（706台）'));
+    assert.doesNotMatch(svg, /暫定/);
     assert.ok(svg.includes('viewBox="0 0 923 790"'));
     assert.ok(svg.includes('<rect x="0" y="0" width="475" height="30" fill="white"/>'));
     const spots = JSON.parse(fs.readFileSync('public/data/parking-spots/lot-3.json', 'utf8'));

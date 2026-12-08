@@ -4,7 +4,6 @@
   "height": 765,
   "capacity": 104,
   "originalDiagramCapacity": 93,
-  "status": "provisional",
   "insetScale": 0.94,
   "imageSha256": "62771e5260b076839ef996a2eddb988c76138a68d2a934e36f3e7fa0a8ea1581",
   "measurement": "manual-open-row-separators",
@@ -12,9 +11,9 @@
   "displayCaption": {
     "width": 360,
     "height": 30,
-    "text": "第7駐車場（暫定104台）"
+    "text": "第7駐車場（104台）"
   },
-  "previewHeading": "第7駐車場：暫定104枠（エリアごとに1〜104番の連番）",
+  "previewHeading": "第7駐車場：104枠（エリアごとに1〜104番の連番）",
   "previewFontSize": 15,
   "reviewSpotIds": [
     21,

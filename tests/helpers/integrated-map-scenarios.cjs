@@ -46,6 +46,7 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
         const visibleNumbers=[...document.querySelectorAll('.btn-number')].filter(node=>node.getClientRects().length).length;
         results.push({visibleMapEntries:document.querySelectorAll('.btn-map').length,visibleNumberEntries:visibleNumbers});
         if(expectHidden&&!before)check(visibleNumbers===0,'旧番号入口が通常画面に残っています');
+        if(!before)check(!document.getElementById('parkingLots').textContent.includes('暫定'),'一覧に暫定表記が残っています');
         if (compareOwnPosition) {
             const number = 150;
             const blue = 'rgb(23, 105, 210)';
@@ -179,6 +180,9 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
         }
         for(const lot of data){
             const view=await open(lot.id),number=lot.id===3?128:lot.id===2?100:lot.id===1?150:Math.ceil(lot.capacity/2);
+            const heading=view.modal.querySelector('.map-heading');
+            check(heading.getAttribute('aria-label')===`${lot.name}：${lot.capacity}台` && !heading.textContent.includes('暫定'),
+                'マップの見出しに正しい名称と設定台数が表示されていません');
             const nodes=view.searchNodes;
             check(!visible(nodes.clearInput)&&!visible(nodes.clearResult),'開いた直後に検索解除が表示された');
             await submit(view,'');

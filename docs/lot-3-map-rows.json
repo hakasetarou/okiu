@@ -3,10 +3,9 @@
   "width": 923,
   "height": 790,
   "capacity": 706,
-  "status": "provisional",
   "insetScale": 0.94,
   "imageSha256": "a77b515bfc76a9d580c6e672945b43bede2c95c4a7ae9df131d22d05e0a24c57",
-  "previewHeading": "第3駐車場：暫定706台（1〜706番）",
+  "previewHeading": "第3駐車場：706台（1〜706番）",
   "previewFontSize": 7,
   "reviewSpotIds": [
     80,
@@ -29244,6 +29243,6 @@
   "displayCaption": {
     "width": 475,
     "height": 30,
-    "text": "第3駐車場（暫定706台）"
+    "text": "第3駐車場（706台）"
   }
 }

@@ -314,7 +314,7 @@ test('checkin sends the correct layout version for each renumbered lot', async (
     assert.deepEqual(sent.map(body => [body.lotId, body.spaceId, body.layoutVersion]), [[1, 530, 4], [5, 61, 2], [2, 205, 2], [3, 706, 1], [4, 78, 1], [7, 104, 2]]);
 });
 
-test('provisional third lot renders 706 numbered spots with occupancy and map entry and exit', async () => {
+test('third lot renders 706 numbered spots with occupancy and map entry and exit', async () => {
     class LoadedImage { set src(value) { this.onload(); } }
     const page = screen({ ok: true, json: async () => [{ lot_id: '3', spot_number: 2, status: 'occupied' }] }, LoadedImage);
     let map;
@@ -322,7 +322,8 @@ test('provisional third lot renders 706 numbered spots with occupancy and map en
     await page.context.openInteractiveMap(3, 'images/img3-system.svg');
     assert.equal((map.innerHTML.match(/class="spot-polygon"/g) || []).length, 706);
     assert.equal((map.innerHTML.match(/class="map-spot-number"/g) || []).length, 706);
-    assert.ok(map.innerHTML.includes('第3駐車場：706台（暫定・位置を確認中）'));
+    assert.ok(map.innerHTML.includes('aria-label="第3駐車場：706台"'));
+    assert.doesNotMatch(map.innerHTML, /暫定/);
     assert.ok(map.innerHTML.includes('images/img3-system.svg'));
     assert.ok(map.innerHTML.includes('rgba(231, 76, 60, 0.6)'));
     assert.ok(map.innerHTML.includes('rgba(46, 204, 113, 0.4)'));
@@ -358,7 +359,7 @@ for (const [lotId, capacity, imageUrl] of [[4, 78, 'images/img4.jpg'], [7, 104, 
         assert.ok(map.innerHTML.includes(`id="spot-${lotId}-${capacity}"`));
         assert.ok(!map.innerHTML.includes(`id="spot-${lotId}-${capacity + 1}"`));
         assert.ok(map.innerHTML.includes('font-size: 0.9px'));
-        if (lotId === 7) assert.ok(map.innerHTML.includes('暫定・位置を確認中'));
+        assert.doesNotMatch(map.innerHTML, /暫定/);
         assert.ok(map.innerHTML.includes('rgba(231, 76, 60, 0.6)'));
         assert.ok(map.innerHTML.includes('rgba(46, 204, 113, 0.4)'));
         const registrations = [];

@@ -771,7 +771,6 @@ body {
 #mainSystem #parkingRefreshMessage { margin-top: 4px; font-size: 0.9rem; }
 #mainSystem #availableSpaces { font-size: 2.2em; font-weight: 800; }
 #mainSystem .available-count { font-size: 1.08em; font-weight: 800; }
-#mainSystem .lot-provisional { font-size: 0.75rem; white-space: nowrap; }
 #mainSystem .header-unknown { background-color: var(--dark-text); }
 #mainSystem .progress-track { position: relative; }
 #mainSystem .progress-label {
@@ -928,7 +927,6 @@ body {
 }
 .map-lot-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-capacity { flex-shrink: 0; white-space: nowrap; }
-.map-provisional { margin-left: 6px; font-size: 11px; font-weight: normal; }
 .map-close {
     grid-area: close;
     justify-self: end;

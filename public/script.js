@@ -331,7 +331,6 @@ function renderParkingLots() {
         // 駐車場名と状態
         const name = typeof lot.name === 'string' && lot.name.trim() ? lot.name : `第${lot.id}駐車場`;
         clone.querySelector('.lot-name').textContent = name;
-        clone.querySelector('.lot-provisional').hidden = ![3, 7].includes(Number(lot.id)) || name.includes('暫定');
         clone.querySelector('.lot-status').textContent = statusText;
 
         // 台数情報
@@ -1795,15 +1794,14 @@ async function openInteractiveMap(lotId, imgSrc) {
         const escapeMapText = value => String(value).replace(/[&<>"']/g, character =>
             ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
         const name = lot.name || `第${lotId}駐車場`;
-        const provisional = [3, 7].includes(Number(lotId));
-        const title = `${name}：${lot.capacity}台${provisional ? '（暫定・位置を確認中）' : ''}`;
+        const title = `${name}：${lot.capacity}台`;
         mapModal.innerHTML = `
             <div class="map-zoom-content">
                 <header class="map-header">
                     <div class="map-title-row">
                     <h2 class="map-heading" id="interactive-map-title" aria-label="${escapeMapText(title)}" title="${escapeMapText(title)}">
                         <span class="map-lot-name">${escapeMapText(name)}</span>
-                        <span class="map-capacity">${lot.capacity}台${provisional ? '<small class="map-provisional">暫定</small>' : ''}</span>
+                        <span class="map-capacity">${lot.capacity}台</span>
                     </h2>
                     </div>
                     <button type="button" class="map-close" aria-label="マップを閉じる" onclick="closeInteractiveMap()">
