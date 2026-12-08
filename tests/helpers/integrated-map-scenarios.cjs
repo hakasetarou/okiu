@@ -1,9 +1,9 @@
 // 実Edgeで実行する統合UIのシナリオ。通信先は同梱の架空APIだけ。
-module.exports = async function browserChecks(data, before, expectHidden, compareMobileUi) {
+module.exports = async function browserChecks(data, before, expectHidden, compareMobileUi, compareOwnPosition) {
     const results=[],posts=[];
     const check=(value,message)=>{if(!value)throw new Error(message);};
     const frames=(n=6)=>new Promise(resolve=>{function next(){if(--n<=0)resolve();else requestAnimationFrame(next);}requestAnimationFrame(next);});
-    const until=async(fn)=>{for(let i=0;i<150;i++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw new Error('確認の待機時間を超えました。');};
+    const until=async(fn,attempts=150)=>{for(let i=0;i<attempts;i++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw new Error('確認の待機時間を超えました。');};
     const finish=error=>{const node=document.createElement('script');node.id='qa-result';node.type='application/json';
         node.textContent=JSON.stringify({ok:!error,viewport:[innerWidth,innerHeight],before,results,posts,error:error?String(error.stack||error):null});document.body.appendChild(node);};
     const event=(target,type,id,x,y,kind='mouse')=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:id,button:0,clientX:x,clientY:y,pointerType:kind}));
@@ -24,7 +24,7 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
         second('pointerup',150);event(document,'pointerup',1,x,y,'touch');await frames();
         return {half,oneAndHalf};
     };
-    let statusMode='normal',resolveStatus,denyCheckin=false;
+    let statusMode='normal',resolveStatus,denyCheckin=false,statusOverride=null,statusReads=0;
     const originalFetch=window.fetch.bind(window);
     window.fetch=(url,options={})=>{
         if(options.method==='POST'){
@@ -32,8 +32,10 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
             if(denyCheckin&&url.endsWith('/parking/checkin'))return Promise.resolve(new Response(JSON.stringify({message:'確認用：別の利用者が先に登録しました。'}),{status:409,headers:{'Content-Type':'application/json'}}));
         }
         if(url.endsWith('/parking/status')){
+            statusReads++;
             if(statusMode==='fail')return Promise.resolve(new Response('{}',{status:503}));
             if(statusMode==='delay')return new Promise(resolve=>resolveStatus=resolve);
+            if(statusOverride)return Promise.resolve(Response.json(statusOverride));
         }
         return originalFetch(url,options);
     };
@@ -44,6 +46,126 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
         const visibleNumbers=[...document.querySelectorAll('.btn-number')].filter(node=>node.getClientRects().length).length;
         results.push({visibleMapEntries:document.querySelectorAll('.btn-map').length,visibleNumberEntries:visibleNumbers});
         if(expectHidden&&!before)check(visibleNumbers===0,'旧番号入口が通常画面に残っています');
+        if (compareOwnPosition) {
+            const number = 150;
+            const blue = 'rgb(23, 105, 210)';
+            const polygon = (view, id) => view.modal.querySelector(`#spot-${view.lotId}-${id}`);
+            const fill = (view, id) => getComputedStyle(polygon(view, id)).fill;
+            const shot = async name => {
+                await until(() => !document.querySelector('.notification'), 200);
+                await frames();
+                window.__qaShot = name;
+                await until(() => !window.__qaShot);
+            };
+            let view = await open(1);
+            const usualHeight = view.viewport.clientHeight;
+            if (!before) check(!visible(view.searchNodes.ownPosition), '駐車前から自分の位置ボタンが表示された');
+            await processSpaceCheckin(1, number, '15:30');
+            processLogout();
+            check(!myParkingInfo && !activeMapView, 'ログアウト後に駐車状況が残った');
+            document.getElementById('loginStudentId').value = 'map-search-browser-test';
+            document.getElementById('loginPassword').value = 'Preview1234';
+            await handleLogin({ preventDefault() {} });
+            await until(() => myParkingInfo?.space_id === number && !activeParkingRefresh);
+            view = await open(1);
+            if (before) {
+                check(getComputedStyle(polygon(view, number)).stroke === 'rgb(241, 196, 15)', '改善前の黄枠がない');
+                await shot('own-overview');
+                await executeCheckout();
+                finish();
+                return;
+            }
+
+            const { searchNodes: nodes } = view;
+            check(fill(view, number) === blue && getComputedStyle(polygon(view, number)).stroke === blue,
+                '自分の枠の塗りつぶしと外周が青く表示されない');
+            check(fill(view, 2) === 'rgba(231, 76, 60, 0.6)' && fill(view, 149) === 'rgba(46, 204, 113, 0.4)',
+                '他の枠の色が変わった');
+            check(getComputedStyle(polygon(view, number).nextElementSibling).fill === 'rgb(255, 255, 255)',
+                '自分の枠番号が白く表示されない');
+            check(visible(nodes.ownMarker) && getComputedStyle(nodes.ownMarker).pointerEvents === 'none', '全体表示の自分の目印が不正');
+            const ownButton = nodes.ownPosition.getBoundingClientRect();
+            const closeButton = view.modal.querySelector('.map-close').getBoundingClientRect();
+            check(visible(nodes.ownPosition) && ownButton.left >= 0 && ownButton.right <= innerWidth &&
+                ownButton.height >= 44 && nodes.input.getBoundingClientRect().width >= 76, '駐車中の入力欄・ボタンが見切れた');
+            if (innerWidth >= 769) {
+                check(nodes.submit.getBoundingClientRect().right < ownButton.left && ownButton.right < closeButton.left &&
+                    Math.abs(ownButton.top - closeButton.top) < 1, 'ヘッダーの操作順が不正');
+            }
+            check(view.viewport.clientHeight >= usualHeight - 48, '自分の位置ボタンで地図表示が狭くなりすぎた');
+            const parkedMapHeight = view.viewport.clientHeight;
+            await shot('own-overview');
+
+            const postCount = posts.length;
+            nodes.ownPosition.click();
+            await until(() => view.mode === 'selection' && !view.busy);
+            await frames();
+            const point = bayPoint(view, number), rect = view.viewport.getBoundingClientRect();
+            check(Math.abs(point.x - (rect.left + rect.width / 2)) < 2 &&
+                Math.abs(point.y - (rect.top + rect.height / 2)) < 2, '自分の枠が中央に表示されない');
+            check(nodes.input.value === '' && !view.selectedNumber && !view.searchHighlight && !visible(nodes.result) &&
+                !visible(nodes.marker), '自分の位置を表示すると検索の表示が出る');
+            const label = polygon(view, number).nextElementSibling;
+            const numberPixels = parseFloat(getComputedStyle(label).fontSize) * view.element.getBoundingClientRect().height / 100;
+            check(numberPixels >= 13, '拡大後の番号が読めない');
+            check(posts.length === postCount && document.getElementById('checkoutModal').style.display !== 'block',
+                '位置表示から出庫処理が始まった');
+            await shot('own-focus');
+            view.panzoom.zoom(view.maxScale);
+            await frames();
+            const zoom = view.panzoom.getScale();
+            nodes.ownPosition.click();
+            await until(() => !view.busy);
+            check(view.panzoom.getScale() === zoom, '十分な倍率から拡大や縮小が発生した');
+
+            const refreshRect = view.refreshButton.getBoundingClientRect();
+            check(refreshRect.width >= 44 && refreshRect.height >= 44 && refreshRect.right <= innerWidth, '更新ボタンが見切れた');
+            const pan = view.panzoom.getPan();
+            statusOverride = [{ lot_id: '1', spot_number: 149, status: 'occupied' }];
+            view.refreshButton.click();
+            await until(() => !view.refreshButton.disabled && fill(view, 149) === 'rgba(231, 76, 60, 0.6)');
+            check(fill(view, 149) === 'rgba(231, 76, 60, 0.6)' && fill(view, number) === blue &&
+                view.panzoom.getScale() === zoom && view.panzoom.getPan().x === pan.x && view.panzoom.getPan().y === pan.y &&
+                !visible(nodes.result), '更新後の枠の色・表示位置が不正');
+            statusOverride = null;
+            await submit(view, number);
+            view.modal.querySelector('[data-map-action="overview"]').click();
+            await frames();
+            const markersDisjoint = nodes.ownMarker.getBoundingClientRect().top >= nodes.marker.getBoundingClientRect().bottom ||
+                nodes.ownMarker.getBoundingClientRect().bottom <= nodes.marker.getBoundingClientRect().top ||
+                nodes.ownMarker.getBoundingClientRect().left >= nodes.marker.getBoundingClientRect().right ||
+                nodes.ownMarker.getBoundingClientRect().right <= nodes.marker.getBoundingClientRect().left;
+            check(visible(nodes.ownMarker) && visible(nodes.marker) && markersDisjoint, '自分と検索の目印が重なった');
+            nodes.clearResult.click();
+            await frames();
+            check(visible(nodes.ownMarker) && !visible(nodes.marker) && fill(view, number) === blue &&
+                !visible(nodes.clearResult) && !visible(nodes.clearInput), '検索解除で自分の表示が消えた');
+
+            view = await open(2);
+            check(fill(view, number) !== blue && !visible(view.searchNodes.ownMarker), '別の駐車場の同番号が自分の枠になった');
+            await submit(view, number);
+            const reads = statusReads;
+            view.searchNodes.ownPosition.click();
+            check(activeMapView === view && view.lotId === '2' && view.selectedNumber === number && statusReads === reads &&
+                posts.length === postCount && document.querySelector('.notification')?.textContent.includes('第1駐車場に駐車されています'),
+                '別駐車場の案内時にマップや検索結果が切り替わった');
+            view = await open(1);
+            view.searchNodes.ownPosition.click();
+            await until(() => view.mode === 'selection' && !view.busy);
+            await frames();
+            const ownPoint = bayPoint(view, number);
+            tap(view.viewport, ownPoint.x, ownPoint.y);
+            check(document.getElementById('checkoutModal').style.display === 'block', '明示操作から出庫確認に進めない');
+            document.getElementById('confirmCheckoutBtn').click();
+            await until(() => !myParkingInfo && !parkingOperationPending && !activeMapView);
+            view = await open(1);
+            check(fill(view, number) === 'rgba(46, 204, 113, 0.4)' && !visible(view.searchNodes.ownPosition) &&
+                !visible(view.searchNodes.ownMarker), '出庫後に空き表示へ戻らない');
+            results.push({lot:1, number, numberPixels, zoom, ownButtonWidth:ownButton.width,
+                mapHeight:usualHeight, parkedMapHeight, updated:true, checkedOut:true});
+            finish();
+            return;
+        }
         window.__qaShot='entry';await until(()=>!window.__qaShot);
         if(before){
             if (compareMobileUi) {
@@ -124,7 +246,7 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
             const buttons=[...view.modal.querySelectorAll('.map-controls button')].map(button=>button.getBoundingClientRect());
             const board=view.viewport.getBoundingClientRect();
             const legend=view.modal.querySelector('.map-legend').getBoundingClientRect();
-            check(buttons.length===3&&buttons.every((b,i)=>b.width>=44&&b.height>=44&&b.right<=innerWidth&&b.top>=header.bottom&&b.bottom<=board.top&&
+            check(buttons.length===4&&buttons.every((b,i)=>b.width>=44&&b.height>=44&&b.right<=innerWidth&&b.top>=header.bottom&&b.bottom<=board.top&&
                 (i===0||(b.left>=buttons[i-1].right&&b.top===buttons[0].top))),'操作ボタンが地図の外に横並びになっていない');
             check(header.top>=-1&&footer.bottom<=innerHeight+1&&view.viewport.clientHeight>80,'表示領域・凡例が見切れ');
             check(legend.left>=0&&legend.right<=innerWidth&&legend.bottom<=footer.bottom,'凡例が画面外に出た');
@@ -199,7 +321,7 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
         await until(()=>myParkingInfo&&!parkingOperationPending&&!activeMapView);
         check(myParkingInfo.estimated_end_time==='15:30','共通登録の予定時刻が不一致');
         view=await open(5);await submit(view,1);check(view.searchNodes.state.textContent.includes('自分の駐車枠'),'自分の枠の状態が不正');
-        check(getComputedStyle(view.modal.querySelector('#spot-5-1')).stroke==='rgb(241, 196, 15)','自分の黄枠が消えた');
+        check(getComputedStyle(view.modal.querySelector('#spot-5-1')).fill==='rgb(23, 105, 210)','自分の青い塗りつぶしが消えた');
         await frames(24);window.__qaShot='own';await until(()=>!window.__qaShot);
         view.searchNodes.action.click();check(document.getElementById('checkoutModal').style.display==='block','共通出庫確認へ進まない');
         document.getElementById('cancelCheckoutBtn').click();check(activeMapView===view,'出庫キャンセルでマップが閉じた');

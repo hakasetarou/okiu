@@ -811,6 +811,7 @@ body {
 /* 全画面マップ専用のスタイル（古い画面のCSSとは完全に独立） */
 /* ========================================================= */
 .map-fullscreen-modal {
+    --map-own-fill: #1769d2;
     position: fixed !important;
     top: 0;
     left: 0;
@@ -849,10 +850,11 @@ body {
 .map-search { grid-area: search; display: flex; gap: 8px; align-items: center; min-width: 0; }
 .map-search label { flex: none; font-size: 14px; font-weight: bold; }
 .map-search-input { flex: 1; min-width: 0; width: 100%; height: 42px; padding: 8px 10px; border: 1px solid #cad9e4; border-radius: 6px; color: #16364f; background: white; font-size: 16px; }
-.map-search-submit, .map-search-action, .map-search-clear { flex: none; min-height: 44px; padding: 8px 12px; border: 1px solid #b5cfdf; border-radius: 6px; background: white; color: #113a63; font-size: 14px; font-weight: bold; cursor: pointer; }
-.map-search-submit:disabled, .map-search-action:disabled { opacity: 0.65; cursor: wait; }
+.map-search-submit, .map-search-action, .map-search-clear, .map-own-position { flex: none; min-height: 44px; padding: 8px 12px; border: 1px solid #b5cfdf; border-radius: 6px; background: white; color: #113a63; font-size: 14px; font-weight: bold; cursor: pointer; }
+.map-search-submit:disabled, .map-search-action:disabled, .map-own-position:disabled { opacity: 0.65; cursor: wait; }
+.map-own-position { white-space: nowrap; }
 .map-search-error { grid-column: 1 / -1; margin: 0; padding: 5px 8px; border-radius: 4px; background: #fff0ed; color: #8e231c; font-size: 13px; line-height: 1.4; }
-.map-search-error[hidden], .map-search-result[hidden], .map-search-action[hidden], .map-search-clear[hidden] { display: none; }
+.map-search-error[hidden], .map-search-result[hidden], .map-search-action[hidden], .map-search-clear[hidden], .map-own-position[hidden] { display: none; }
 .map-search-result { display: flex; flex: 1 1 100%; width: 100%; gap: 10px; align-items: center; padding: 6px 8px; border: 2px solid #1967d2; border-radius: 7px; background: #f6faff; }
 .map-search-result-info { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 13px; }
 .map-search-result-info strong { font-size: 14px; }
@@ -861,7 +863,9 @@ body {
 .map-search-result-note { font-size: 11px; }
 .map-search-action { background: #113a63; color: white; border-color: #113a63; }
 .map-search-highlight { fill: none; stroke: #1967d2; stroke-width: 6px; vector-effect: non-scaling-stroke; pointer-events: none; }
-.map-search-marker {
+.map-search-highlight[data-own="true"] { stroke: #113a63; }
+.map-marker {
+    --marker-color: #1859b3;
     position: absolute;
     z-index: 1;
     transform: translate(-50%, calc(-100% - 5px));
@@ -869,7 +873,7 @@ body {
     width: 56px;
     border: 1px solid white;
     border-radius: 5px;
-    background: #1859b3;
+    background: var(--marker-color);
     color: white;
     font-size: 13px;
     font-weight: bold;
@@ -878,18 +882,19 @@ body {
     white-space: nowrap;
     pointer-events: none;
 }
-.map-search-marker::after {
+.map-marker::after {
     position: absolute;
     top: 100%;
     left: var(--marker-tip, 50%);
     transform: translateX(-50%);
     border: 5px solid transparent;
     border-bottom: 0;
-    border-top-color: #1859b3;
+    border-top-color: var(--marker-color);
     content: '';
 }
-.map-search-marker[data-vertical="below"] { transform: translate(-50%, 5px); }
-.map-search-marker[data-vertical="below"]::after { top: auto; bottom: 100%; transform: translateX(-50%) rotate(180deg); }
+.map-marker[data-vertical="below"] { transform: translate(-50%, 5px); }
+.map-marker[data-vertical="below"]::after { top: auto; bottom: 100%; transform: translateX(-50%) rotate(180deg); }
+.map-own-marker { --marker-color: #113a63; }
 .map-fullscreen-modal { height: var(--map-visible-height, 100dvh); }
 .map-search-editing .map-search-result, .map-search-editing .map-instruction { display: none; }
 @media (min-width: 769px) {
@@ -898,6 +903,14 @@ body {
         grid-template-areas: "title search close";
         gap: 4px 20px;
     }
+    .map-header:has(.map-own-position:not([hidden])) {
+        grid-template-columns: minmax(0,1fr) minmax(410px,530px) auto;
+    }
+}
+@media (max-width: 768px) {
+    .map-search:has(.map-own-position:not([hidden])) { flex-wrap: wrap; gap: 4px; }
+    .map-search:has(.map-own-position:not([hidden])) .map-search-input { flex: 1 1 76px; min-width: 76px; width: auto; }
+    .map-own-position { padding-inline: 8px; }
 }
 @media (max-height: 480px) {
     .map-search-result { padding: 3px 6px; gap: 6px; }
@@ -976,6 +989,9 @@ body {
     height: 100%;
     pointer-events: none;
 }
+.map-spot-number { fill: #173b23; pointer-events: none; }
+.map-spots-overlay[data-lot="7"] .map-spot-number { paint-order: stroke; stroke: white; stroke-width: 0.18px; stroke-linejoin: round; }
+.map-spots-overlay .spot-polygon[data-own="true"] + .map-spot-number { fill: white; stroke: none; }
 .map-toolbar {
     display: flex;
     align-items: center;
@@ -1013,8 +1029,9 @@ body {
     cursor: pointer;
     touch-action: manipulation;
 }
-.map-controls .map-overview-button { padding-inline: 8px; font-size: 12px; white-space: nowrap; }
-.map-controls button:hover { background: #edf4f0; }
+.map-controls .map-overview-button, .map-controls .map-refresh-button { padding-inline: 8px; font-size: 12px; white-space: nowrap; }
+.map-controls button:enabled:hover { background: #edf4f0; }
+.map-controls button:disabled { opacity: 0.65; cursor: wait; }
 .map-controls button:focus-visible { outline: 2px solid #113A63; outline-offset: 2px; }
 .map-footer {
     display: flex;
@@ -1034,7 +1051,7 @@ body {
 .map-swatch { display: inline-block; width: 12px; height: 12px; border: 1px solid; }
 .map-swatch-available { background: rgba(46,204,113,0.4); border-color: #2ecc71; }
 .map-swatch-occupied { background: rgba(231,76,60,0.6); border-color: #e74c3c; }
-.map-swatch-own { border: 2px solid #f1c40f; }
+.map-swatch-own { background: var(--map-own-fill); border-color: var(--map-own-fill); }
 .map-instruction { margin: 0; }
 body.parking-map-open { overscroll-behavior: none; }
 body.parking-map-open #checkoutModal { z-index: 10000; }

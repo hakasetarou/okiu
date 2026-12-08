@@ -225,7 +225,7 @@ test('map checkout clears the users parking and closes the map with its stale st
     page.context.document.body.appendChild = element => { map = element; map.remove = () => { removed = true; }; };
     await page.context.openInteractiveMap(5, 'images/img5.jpg');
     assert.ok(map.innerHTML.includes('自分の駐車枠'));
-    assert.ok(map.innerHTML.includes('#f1c40f'));
+    assert.ok(map.innerHTML.includes('fill: var(--map-own-fill)'));
     const originalGet = page.context.document.getElementById;
     page.context.document.getElementById = id => id === 'interactiveMapModal' ? map : originalGet(id);
     let checkout;
@@ -337,7 +337,7 @@ test('provisional third lot renders 706 numbered spots with occupancy and map en
     assert.deepEqual(registrations, [[3, 706]]);
     vm.runInContext('myParkingInfo = { lot_id: "3", space_id: 706 };', page.context);
     await page.context.openInteractiveMap(3, 'images/img3-system.svg');
-    assert.ok(map.innerHTML.includes('#f1c40f'));
+    assert.ok(map.innerHTML.includes('fill: var(--map-own-fill)'));
     await page.context.handleSpotCheckIn(3, 706);
     await page.context.handleSpotCheckIn(3, 705);
     assert.equal(checkouts, 1);
@@ -389,7 +389,7 @@ for (const [lotId, capacity, imageUrl] of [[4, 78, 'images/img4.jpg'], [7, 104, 
         assert.deepEqual(checkin, { userId: 'test-a', lotId, spaceId: capacity, endTime: '未定', layoutVersion: lotId === 7 ? 2 : 1 });
         assert.equal(vm.runInContext('latestMapStatus', page.context), null);
         await page.context.openInteractiveMap(lotId, imageUrl);
-        assert.ok(map.innerHTML.includes('#f1c40f'));
+        assert.ok(map.innerHTML.includes('fill: var(--map-own-fill)'));
         await page.context.handleSpotCheckIn(lotId, capacity);
         await page.context.handleSpotCheckIn(lotId, capacity - 1);
         assert.equal(checkouts, 1);
@@ -440,7 +440,7 @@ test('second lot renders 205 spaces with occupancy and supports checkin and own 
     assert.equal(vm.runInContext('latestMapStatus', page.context), null);
     await page.context.openInteractiveMap(2, 'images/img2-system.svg');
     assert.ok(map.innerHTML.includes('自分の駐車枠'));
-    assert.ok(map.innerHTML.includes('#f1c40f'));
+    assert.ok(map.innerHTML.includes('fill: var(--map-own-fill)'));
     await page.context.handleSpotCheckIn(2, 205);
     assert.equal(checkouts, 1);
     await page.context.handleSpotCheckIn(2, 204);
@@ -457,11 +457,12 @@ test('map layout uses the supplied lot name and capacity with a fixed header and
     vm.runInContext('parkingData = [{id:5,name:"検証用 & 駐車場",capacity:66}];', page.context);
     await page.context.openInteractiveMap(5, 'images/img5.jpg');
     const html = page.modal().innerHTML;
-    for (const fragment of ['map-header','map-viewport','map-footer','検証用 &amp; 駐車場','66台','緑：空き','赤：使用中','黄枠：自分']) {
+    for (const fragment of ['map-header','map-viewport','map-footer','検証用 &amp; 駐車場','66台','緑：空き','赤：使用中','青：自分']) {
         assert.ok(html.includes(fragment), fragment);
     }
     assert.ok(!html.includes('95vw') && !html.includes('85vh'));
-    assert.equal((html.match(/<button /g) || []).length, 8, 'close, three map controls, search, result action and two mutually exclusive clear buttons');
+    assert.equal((html.match(/<button /g) || []).length, 10, 'close, four map controls, search, own position, result action and two clear buttons');
+    assert.match(html, /class="map-own-position" hidden disabled/);
     page.flushTimers();
     assert.equal(page.panzooms.length, 1);
     assert.equal(page.panzooms[0].options.maxScale, 5);
@@ -840,7 +841,7 @@ test('search results distinguish occupied and own spaces; only an explicit own a
     assert.match(view.searchNodes.state.textContent,/自分の駐車枠.*16:00/);
     assert.equal(view.searchNodes.action.textContent,'出庫手続き');assert.equal(checkouts,0);
     view.searchNodes.action.dispatch('click');assert.equal(checkouts,1);assert.equal(registrations,0);
-    const original=view.modal.querySelector('#spot-2-100');assert.equal(original.style.stroke,'#f1c40f');
+    const original=view.modal.querySelector('#spot-2-100');assert.equal(original.style.fill,'var(--map-own-fill)');
 });
 
 test('invalid input, unregistered numbers and missing coordinates have distinct inline failures without network or selection',async()=>{
@@ -911,16 +912,183 @@ test('keyboard viewport resize preserves searched position and its listener is r
     page.context.closeInteractiveMap();assert.equal(vv.listeners.size,0);assert.equal(page.pendingFrames(),0);
 });
 
-test('search halo compensates CSS zoom and keeps the original own-space line visible',async()=>{
+test('search halo compensates CSS zoom and keeps the blue own-space fill visible',async()=>{
     const page=screen({ok:true,json:async()=>[]},LayoutImage);registeredLot(page,5,61);
     vm.runInContext('myParkingInfo={lot_id:5,space_id:1};',page.context);
     await page.context.openInteractiveMap(5,'images/img5.jpg');page.flushTimers();const view=mapView(page);
     await submitSearch(page,view,1);
-    const base=.6*Math.max(view.image.naturalWidth,view.image.naturalHeight)*view.fitScale/100;
+    const base=.3*Math.max(view.image.naturalWidth,view.image.naturalHeight)*view.fitScale/100;
     assert.ok(Math.abs(parseFloat(view.searchHighlight.style.strokeWidth)*view.panzoom.scale-base*view.panzoom.scale-6)<1e-8);
     view.panzoom.zoom(view.maxScale);view.element.dispatch('panzoomchange');
     assert.ok(Math.abs(parseFloat(view.searchHighlight.style.strokeWidth)*view.panzoom.scale-base*view.panzoom.scale-6)<1e-8);
-    assert.equal(view.modal.querySelector('#spot-5-1').style.stroke,'#f1c40f');
+    assert.equal(view.modal.querySelector('#spot-5-1').style.fill,'var(--map-own-fill)');
+    assert.equal(view.modal.querySelector('#spot-5-1').style.stroke,'var(--map-own-fill)');
+});
+
+test('own position clears a pending number search and centers the blue spot without search UI', async () => {
+    const rows = [
+        { lot_id: '1', spot_number: 149, status: 'occupied' },
+        { lot_id: '1', spot_number: 150, status: 'occupied' }
+    ];
+    const response = { ok: true, json: async () => rows };
+    let pendingSignal, finishSearch, defer = false;
+    const page = screen((url, options) => defer ? new Promise(resolve => {
+        pendingSignal = options.signal;
+        finishSearch = resolve;
+    }) : response, LayoutImage);
+    registeredLot(page, 1, 530);
+    vm.runInContext('myParkingInfo = { lot_id: "1", space_id: 150 };', page.context);
+    let checkouts = 0;
+    page.context.openCheckoutModal = () => checkouts++;
+    await page.context.openInteractiveMap(1, 'images/img1.jpg');
+    page.flushTimers();
+    const view = mapView(page), nodes = view.searchNodes;
+    assert.equal(nodes.ownPosition.hidden, false);
+    assert.equal(nodes.ownMarker.hidden, false);
+    await submitSearch(page, view, 149);
+    assert.equal(view.modal.querySelector('#spot-1-149').style.fill, 'rgba(231, 76, 60, 0.6)');
+    assert.equal(view.modal.querySelector('#spot-1-151').style.fill, 'rgba(46, 204, 113, 0.4)');
+    view.panzoom.zoom(view.maxScale);
+    defer = true;
+    nodes.input.value = '151';
+    const pending = page.context.searchInteractiveMap(view);
+    nodes.ownPosition.dispatch('click');
+    assert.ok(pendingSignal.aborted);
+    defer = false;
+    finishSearch(response);
+    await pending;
+    page.flushFrames(); page.flushFrames(); page.flushFrames();
+    assert.equal(view.panzoom.scale, view.maxScale);
+    const expected = page.context.interactiveMapSpotFocus(view, 150);
+    assert.deepEqual(view.panzoom.position, [expected.pan.x, expected.pan.y]);
+    assert.equal(view.mode, 'selection');
+    assert.equal(view.selectedNumber, null);
+    assert.equal(nodes.input.value, '');
+    assert.ok(nodes.result.hidden && nodes.action.hidden && nodes.marker.hidden);
+    assert.equal(view.searchHighlight, null);
+    assert.equal(checkouts, 0);
+
+    await submitSearch(page, view, 150);
+    page.context.resetInteractiveMapOverview(view);
+    view.element.dispatch('panzoomchange');
+    assert.ok(!nodes.ownMarker.hidden && !nodes.marker.hidden);
+    assert.notDeepEqual([nodes.ownMarker.style.left, nodes.ownMarker.dataset.vertical],
+        [nodes.marker.style.left, nodes.marker.dataset.vertical]);
+    nodes.clearResult.dispatch('click');
+    assert.ok(!nodes.ownMarker.hidden && nodes.marker.hidden);
+    assert.equal(view.modal.querySelector('#spot-1-150').style.fill, 'var(--map-own-fill)');
+    assert.equal(vm.runInContext('myParkingInfo.space_id', page.context), 150);
+});
+
+test('own position on another lot announces where the user parked and leaves the map and search in place', async () => {
+    const rows = [{ lot_id: '2', spot_number: 150, status: 'occupied' }];
+    let calls = 0;
+    const page = screen(() => {
+        calls++;
+        return { ok: true, json: async () => rows };
+    }, LayoutImage);
+    vm.runInContext(`parkingData = [[1, 530], [2, 205]].map(([id, capacity]) => ({
+        id, capacity, name: id === 1 ? '第一駐車場' : '第二駐車場', spaces: Array.from({length:capacity}, (_,i) => ({id:i+1}))
+    })); myParkingInfo = { lot_id: "1", space_id: 150 };`, page.context);
+    await page.context.openInteractiveMap(2, 'images/img2.jpg');
+    page.flushTimers();
+    const previous = mapView(page);
+    await submitSearch(page, previous, 150);
+    assert.equal(previous.modal.querySelector('#spot-2-150').style.fill, 'rgba(231, 76, 60, 0.6)');
+    assert.ok(previous.searchNodes.ownMarker.hidden && !previous.searchNodes.ownPosition.hidden);
+    const scale = previous.panzoom.scale, position = [...previous.panzoom.position];
+    previous.searchNodes.ownPosition.dispatch('click');
+    assert.equal(mapView(page), previous);
+    assert.equal(previous.selectedNumber, 150);
+    assert.equal(previous.panzoom.scale, scale);
+    assert.deepEqual(previous.panzoom.position, position);
+    assert.equal(calls, 2);
+    assert.match(page.notifications.at(-1), /第一駐車場に駐車されています/);
+    page.context.processLogout();
+    assert.equal(page.modal(), null);
+    assert.equal(vm.runInContext('myParkingInfo', page.context), null);
+});
+
+test('map refresh reloads live colors and the current result without moving the map', async () => {
+    let rows = [], responseOK = true, calls = 0;
+    const page = screen(() => {
+        calls++;
+        return { ok: responseOK, json: async () => rows };
+    }, LayoutImage);
+    registeredLot(page, 5, 61);
+    await page.context.openInteractiveMap(5, 'images/img5.jpg');
+    page.flushTimers();
+    const view = mapView(page);
+    const button = view.modal.querySelector('[data-map-action="refresh"]');
+    const drained = () => new Promise(resolve => setImmediate(resolve));
+    rows = [{ lot_id: '5', spot_number: 1, status: 'occupied' }];
+    button.dispatch('click');
+    button.dispatch('click');
+    assert.equal(button.disabled, true);
+    await drained();
+    assert.equal(calls, 2);
+    assert.equal(button.disabled, false);
+    assert.equal(view.modal.querySelector('#spot-5-1').style.fill, 'rgba(231, 76, 60, 0.6)');
+    assert.equal(view.panzoom.scale, 1);
+    assert.equal(view.searchNodes.result.hidden, true);
+
+    await submitSearch(page, view, 1);
+    const scale = view.panzoom.scale, position = [...view.panzoom.position];
+    rows = [];
+    button.dispatch('click');
+    await drained();
+    assert.equal(view.modal.querySelector('#spot-5-1').style.fill, 'rgba(46, 204, 113, 0.4)');
+    assert.equal(view.searchNodes.result['data-space-state'], 'available');
+    assert.equal(view.selectedNumber, 1);
+    assert.equal(view.panzoom.scale, scale);
+    assert.deepEqual(view.panzoom.position, position);
+    assert.match(page.notifications.at(-1), /空き状況を更新しました/);
+
+    responseOK = false;
+    button.dispatch('click');
+    await drained();
+    assert.match(page.notifications.at(-1), /空き状況を更新できませんでした/);
+    assert.equal(view.searchNodes.result['data-space-state'], 'available');
+    assert.equal(button.disabled, false);
+});
+
+test('closing the map aborts a manual refresh and ignores its late response', async () => {
+    let signal, finishRefresh, defer = false;
+    const page = screen((url, options) => defer ? new Promise(resolve => {
+        signal = options.signal;
+        finishRefresh = resolve;
+    }) : { ok: true, json: async () => [] }, LayoutImage);
+    await page.context.openInteractiveMap(5, 'images/img5.jpg');
+    page.flushTimers();
+    const view = mapView(page);
+    defer = true;
+    const pending = page.context.refreshInteractiveMapStatus(view, true);
+    assert.equal(view.refreshButton.disabled, true);
+    page.context.closeInteractiveMap();
+    assert.equal(signal.aborted, true);
+    finishRefresh({ ok: true, json: async () => [{ lot_id: '5', spot_number: 1, status: 'occupied' }] });
+    await pending;
+    assert.equal(page.modal(), null);
+    assert.equal(vm.runInContext('latestMapStatus', page.context), null);
+    assert.equal(page.pendingTimers(), 0);
+    assert.equal(page.notifications.length, 0);
+});
+
+test('closing a map during opening aborts its status request without resurrecting the map', async () => {
+    let resolveStatus, started;
+    const requestStarted = new Promise(resolve => { started = resolve; });
+    const page = screen((url, options) => new Promise(resolve => {
+        resolveStatus = resolve;
+        started(options.signal);
+    }), LayoutImage);
+    const opening = page.context.openInteractiveMap(2, 'images/img2.jpg');
+    const signal = await requestStarted;
+    page.context.closeInteractiveMap();
+    assert.ok(signal.aborted);
+    resolveStatus({ ok: false, json: async () => [] });
+    await opening;
+    assert.equal(page.modal(), null);
+    assert.equal(page.notifications.length, 0);
 });
 
 test('search lays out its result panel before fitting the map and calculating edge movement',async()=>{
@@ -969,6 +1137,97 @@ test('list cards use real availability, preserve the low boundary and sort full 
     assert.equal(texts('.available-count')[5], '—');
     context.updateStats();
     for (const id of ['availableSpaces','totalSpaces','occupancyRate']) assert.equal(context.document.getElementById(id).textContent, '—');
+});
+
+test('parking elapsed time floors partial minutes and shows a dash for invalid or far-future timestamps', () => {
+    const { context } = screen();
+    const startTime = '2026-12-08T15:00:00.000Z';
+    const start = Date.parse(startTime);
+    let now = start;
+    context.Date = class extends Date {
+        static now() { return now; }
+    };
+    for (const [offset, expected] of [
+        [-60_001, '—'], [-60_000, '0分'], [-500, '0分'], [0, '0分'], [30_000, '0分'],
+        [59_000, '0分'], [59_999, '0分'], [60_000, '1分'], [330_000, '5分'], [(27 * 60 + 4) * 60_000, '27時間 4分']
+    ]) {
+        now = start + offset;
+        assert.equal(context.getElapsedTime(startTime).trim(), expected, `elapsed difference: ${offset}ms`);
+    }
+    now = start + 60_000;
+    assert.equal(context.getElapsedTime('2026-12-09T00:00:00+09:00').trim(), '1分');
+    for (const invalid of [null, 0, '', '不正値', '2026-12-01T15:00:00', '2026-11-31T15:00:00Z', '2026-10-01T24:00:00Z']) {
+        assert.equal(context.getElapsedTime(invalid).trim(), '—', String(invalid));
+    }
+});
+
+test('both parking panel views show the elapsed time immediately after check-in, after refresh and after login', async () => {
+    const startTime = '2026-12-08T15:00:00.000Z';
+    const start = Date.parse(startTime);
+    let now = start - 500;
+    const parking = { lot_id: '1', space_id: 150, start_time: startTime, estimated_end_time: '15:30' };
+    const user = { studentId: 'test-a', name: 'Test A' };
+    const lots = [{ id: 1, name: '第一駐車場', capacity: 530, available: 529 }];
+    const response = data => ({ ok: true, json: async () => data });
+    let onFirstRefresh;
+    const firstRefresh = new Promise(resolve => { onFirstRefresh = resolve; });
+    let refreshCount = 0;
+    const { context } = screen(url => {
+        if (url === '/api/parking/checkin') return response(parking);
+        if (url === '/api/login') return response({ user, myParkingInfo: parking });
+        assert.equal(url, '/api/parking-data');
+        if (++refreshCount === 1) return new Promise(resolve => { onFirstRefresh(resolve); });
+        return response(lots);
+    });
+    context.Date = class extends Date {
+        static now() { return now; }
+    };
+    context.renderParkingLots = () => {};
+    context.document.querySelector = () => null;
+    context.document.dispatch('DOMContentLoaded');
+    const node = id => context.document.getElementById(id);
+    const classes = new Set(['hidden']);
+    node('myParkingStatus').classList = {
+        add: value => classes.add(value),
+        remove: value => classes.delete(value),
+        toggle: value => classes.delete(value) || classes.add(value)
+    };
+    vm.runInContext("parkingData[0].name = '第一駐車場';", context);
+    const verifyElapsed = expected => {
+        assert.equal(node('widgetToggleText').textContent.split('経過').at(-1).trim(), expected);
+        assert.equal(node('widgetDetailsContent').innerHTML.match(/経過時間: <strong>([^<]+)<\/strong>/)?.[1].trim(), expected);
+    };
+
+    const checkin = context.processSpaceCheckin(1, 150, '15:30');
+    const finishRefresh = await Promise.race([firstRefresh, checkin.then(() => assert.fail('a list refresh did not follow check-in'))]);
+    verifyElapsed('0分');
+    context.toggleParkingStatus();
+    assert.equal(classes.has('expanded'), true);
+    verifyElapsed('0分');
+    context.toggleParkingStatus();
+    assert.equal(classes.has('expanded'), false);
+    finishRefresh(response(lots));
+    await checkin;
+
+    now = start + 60_000;
+    node('refreshParkingButton').dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(refreshCount, 2);
+    verifyElapsed('1分');
+
+    now = start + 330_000;
+    context.processLogout();
+    node('loginStudentId').value = user.studentId;
+    node('loginPassword').value = 'test-password';
+    await context.handleLogin({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(refreshCount, 3);
+    verifyElapsed('5分');
+
+    parking.start_time = null;
+    node('refreshParkingButton').dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    verifyElapsed('—');
 });
 
 test('manual refresh blocks repeated requests and records time only on success', async () => {
@@ -1119,9 +1378,9 @@ test('manually removing the digits clears results and preserves the map', async 
 });
 
 test('deleting the input during an editable pending search aborts it and ignores the late response', async () => {
-    let resolvePending, signal;
+    let resolvePending, signal, defer = false;
     const page = screen(async (url, options) => {
-        if (resolvePending === undefined && options?.signal) {
+        if (defer && resolvePending === undefined && options?.signal) {
             signal = options.signal;
             return new Promise(resolve => { resolvePending = resolve; });
         }
@@ -1129,6 +1388,7 @@ test('deleting the input during an editable pending search aborts it and ignores
     }, LayoutImage);
     registeredLot(page, 1, 530);
     await page.context.openInteractiveMap(1, 'images/img1.jpg'); page.flushTimers();
+    defer = true;
     const view = mapView(page), nodes = view.searchNodes;
     nodes.input.value = '150';
     const pending = page.context.searchInteractiveMap(view);
