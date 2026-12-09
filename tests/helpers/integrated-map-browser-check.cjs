@@ -15,14 +15,14 @@ const artifacts = path.resolve(root, process.env.MAP_QA_ARTIFACTS ||
 fs.mkdirSync(artifacts, { recursive: true });
 const app = express();
 const { mountMockParkingApi } = require('./mock-parking-api.cjs');
-const { lots } = mountMockParkingApi(app, 'map-search-browser-test');
+const { getParkingData } = mountMockParkingApi(app, 'map-search-browser-test');
 app.get('/panzoom.js', (req,res)=>res.type('js').send(fs.readFileSync(library)));
 app.get('/qa',(req,res)=>{
     const before=req.query.before==='1';
     const dir=before&&baseline?baseline:path.join(root,'public');
     let html=fs.readFileSync(path.join(dir,'index.html'),'utf8').replace(/https:\/\/unpkg.com\/[^"']+panzoom.min.js/,'/panzoom.js');
     if(before&&baseline) html=html.replace(/(href|src)="(style.css|script.js|parking-map-data.js|numbered-diagram.js|map-search.js)/g,'$1="/baseline/$2');
-    html=html.replace('</body>',`<script>window.addEventListener('load',()=>(${browserChecks.toString()})(${JSON.stringify(lots)},${before},${process.argv.includes('--expect-hidden')},${process.argv.includes('--mobile-map-ui')},${compareOwnPosition}));</script></body>`);
+    html=html.replace('</body>',`<script>window.addEventListener('load',()=>(${browserChecks.toString()})(${JSON.stringify(getParkingData())},${before},${process.argv.includes('--expect-hidden')},${process.argv.includes('--mobile-map-ui')},${compareOwnPosition}));</script></body>`);
     res.type('html').send(html);
 });
 if(baseline) app.use('/baseline',express.static(path.resolve(baseline)));
@@ -74,7 +74,7 @@ async function run() {
                     await new Promise(resolve=>setTimeout(resolve,250));
                     const hook=await send('Runtime.evaluate',{expression:'JSON.stringify({shot:window.__qaShot,enter:window.__qaEnter,resize:window.__qaResize})',returnByValue:true},sessionId);
                     const requested=JSON.parse(hook.result.value||'{}');
-                    if(requested.shot){const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false},sessionId);const kind=['entry','own','occupied','overview','own-overview','own-focus'].includes(requested.shot)?requested.shot:'entry';fs.writeFileSync(path.join(artifacts,(before?'before':'after')+'-'+kind+'-'+width+'x'+height+'.png'),Buffer.from(shot.data,'base64'));await send('Runtime.evaluate',{expression:'window.__qaShot=null'},sessionId);}
+                    if(requested.shot){const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false},sessionId);const kind=['entry','own','occupied','overview','own-overview','own-focus','departure'].includes(requested.shot)?requested.shot:'entry';fs.writeFileSync(path.join(artifacts,(before?'before':'after')+'-'+kind+'-'+width+'x'+height+'.png'),Buffer.from(shot.data,'base64'));await send('Runtime.evaluate',{expression:'window.__qaShot=null'},sessionId);}
                     if(requested.enter){await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'},sessionId);await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13},sessionId);await send('Runtime.evaluate',{expression:'window.__qaEnter=false'},sessionId);}
                     if(requested.resize){const w=requested.resize.restore?width:requested.resize.width,h=requested.resize.restore?height:requested.resize.height;await send('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false,screenOrientation:{type:w>h?'landscapePrimary':'portraitPrimary',angle:w>h?90:0}},sessionId);await send('Runtime.evaluate',{expression:'window.__qaResize=null'},sessionId);}
                     const result=await send('Runtime.evaluate',{expression:"document.getElementById('qa-result')?.textContent",returnByValue:true},sessionId);

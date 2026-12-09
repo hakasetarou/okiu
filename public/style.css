@@ -150,7 +150,7 @@ body {
    一本化しています。
 
    - 通常時: 画面下に小さく固定表示（ピル状。1行だけ）
-   - タップ/クリック時: 詳細（場所・退庫予定・経過時間・出庫ボタン）を展開
+   - タップ/クリック時: 詳細（場所・出庫予定・経過時間・出庫ボタン）を展開
    - position:fixed なので他のコンテンツを押しのけない
    ========================================================= */
 
@@ -477,7 +477,7 @@ body {
     color: #f1c40f;
     font-weight: bold;
 }
-/* --- 退庫予定時刻モーダルのスタイル --- */
+/* --- 出庫予定時刻モーダルのスタイル --- */
 .time-input {
     width: 100%;
     padding: 10px;
@@ -785,6 +785,16 @@ body {
     white-space: nowrap;
 }
 #mainSystem .card-actions .btn-map { min-height: 44px; }
+#mainSystem .departure-guide { margin: 8px 12px 0; color: var(--dark-text); font-size: 0.8rem; text-align: center; }
+#mainSystem .lot-departures {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin: 4px 0 0;
+    color: var(--dark-text);
+    font-size: 0.8rem;
+    line-height: 1.35;
+}
 
 /* 固定パネルを開いても、一覧の末尾までスクロールできるようにする。 */
 #mainSystem { --parking-details-height: min(320px, 45vh); }
@@ -860,6 +870,7 @@ body {
 .map-search-result-actions { flex: none; display: flex; align-items: stretch; gap: 4px; }
 .map-search-clear { padding-inline: 8px; font-size: 12px; white-space: nowrap; }
 .map-search-result-note { font-size: 11px; }
+.map-search-result[data-stale="true"] .map-search-result-note { display: block; }
 .map-search-action { background: #113a63; color: white; border-color: #113a63; }
 .map-search-highlight { fill: none; stroke: #1967d2; stroke-width: 6px; vector-effect: non-scaling-stroke; pointer-events: none; }
 .map-search-highlight[data-own="true"] { stroke: #113a63; }

@@ -43,7 +43,7 @@
         const status = rows.find(row => String(row.lot_id) === String(lotId) && Number(row.spot_number) === number);
         // 既存の取得API・マップと同じく、状態行がない登録枠は空きとして扱う。
         return status && status.status === 'occupied'
-            ? { kind: 'occupied', label: '使用中', action: null, endTime: status.end_time || '未定' }
+            ? { kind: 'occupied', label: '使用中', action: null, endTime: status.departure || status.end_time || '未定' }
             : { kind: 'available', label: '空き', action: 'checkin', endTime: null };
     }
 

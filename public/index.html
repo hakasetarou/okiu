@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>沖縄国際大学 駐車場管理システム</title>
-    <link rel="stylesheet" href="style.css?v=2.3">
+    <link rel="stylesheet" href="style.css?v=2.4">
 </head>
 <body>
 
@@ -106,6 +106,7 @@
                 </div>
             </div>
 
+            <p class="departure-guide">出庫予定は利用者が登録した情報であり、実際の出庫時刻とは異なる場合があります。</p>
             <div class="parking-lots" id="parkingLots">
                 </div>
         </div>
@@ -133,8 +134,8 @@
     <div id="endTimeModal" class="modal">
         <div class="modal-content">
             <span id="closeEndTimeModal" class="close">&times;</span>
-            <h2 id="endTimeModalTitle">退庫予定時刻の入力</h2>
-            <p class="modal-instruction">退庫する予定時刻を選択してください。</p>
+            <h2 id="endTimeModalTitle">出庫予定時刻の入力</h2>
+            <p class="modal-instruction">出庫予定時刻を日本時間で選択してください。入庫時の時分より早い時刻は翌日の予定になります。</p>
 
             <div class="form-group">
                 <label for="endTimeInput">予定時刻:</label>
@@ -199,6 +200,10 @@
                     <div class="progress-bar" aria-hidden="true"></div>
                     <span class="progress-label"></span>
                 </div>
+                <p class="lot-departures">
+                    <span class="departure-next"></span>
+                    <span class="departure-soon"></span>
+                </p>
 
             </div>
         </div>
@@ -216,7 +221,7 @@
 <script src="https://unpkg.com/@panzoom/panzoom@4.5.1/dist/panzoom.min.js"></script>
 <script src="parking-map-data.js?v=2"></script>
 <script src="numbered-diagram.js?v=1"></script>
-<script src="map-search.js?v=1"></script>
-<script src="script.js?v=3.5"></script>
+<script src="map-search.js?v=2"></script>
+<script src="script.js?v=3.6"></script>
 </body>
 </html>

@@ -1053,6 +1053,62 @@ test('map refresh reloads live colors and the current result without moving the 
     assert.equal(button.disabled, false);
 });
 
+test('an occupied bay opens departure details after zoom and refreshes without search or registration', async () => {
+    let departure = '15:20', ok = true;
+    const page = screen(() => ({
+        ok, json: async () => [{ lot_id: '5', spot_number: 1, status: 'occupied', departure }]
+    }), LayoutImage);
+    registeredLot(page, 5, 61);
+    await page.context.openInteractiveMap(5, 'images/img5.jpg');
+    page.flushTimers();
+    const view = mapView(page), nodes = view.searchNodes;
+    let registers = 0, checkouts = 0;
+    page.context.openEndTimeModal = () => registers++;
+    page.context.openCheckoutModal = () => checkouts++;
+    tapMap(page, clientSpot(view));
+    assert.equal(nodes.result.hidden, true);
+    const scale = view.panzoom.scale;
+    tapMap(page, clientSpot(view), true);
+    assert.equal(nodes.result.hidden, true);
+    tapMap(page, clientSpot(view));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nodes.result['aria-label'], '駐車枠の情報');
+    assert.equal(nodes.title.textContent, '第5駐車場 1番');
+    assert.match(nodes.state.textContent, /使用中.*15:20/);
+    assert.equal(nodes.clearResult.textContent, '情報を閉じる');
+    assert.equal(nodes.clearResult.hidden, false);
+    assert.ok(nodes.action.hidden && nodes.marker.hidden);
+    assert.equal(view.searchHighlight, null);
+    assert.equal(view.selectedNumber, null);
+    assert.equal(view.panzoom.scale, scale);
+    assert.equal(registers + checkouts, 0);
+
+    departure = '15:20（予定時刻超過）';
+    page.flushTimers();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(nodes.state.textContent, /使用中.*予定時刻超過/);
+    assert.equal(view.modal.querySelector('#spot-5-1').style.fill, 'rgba(231, 76, 60, 0.6)');
+
+    ok = false;
+    await page.context.refreshInteractiveMapStatus(view, true);
+    assert.match(nodes.note.textContent, /前回の取得情報/);
+    assert.match(nodes.state.textContent, /予定時刻超過/);
+    ok = true;
+    departure = '未定';
+    await page.context.refreshInteractiveMapStatus(view, true);
+    assert.match(nodes.state.textContent, /出庫予定：未定/);
+    assert.equal(nodes.result['data-stale'], 'false');
+
+    nodes.clearResult.dispatch('click');
+    assert.equal(nodes.result.hidden, true);
+    assert.equal(view.panzoom.scale, scale);
+    tapMap(page, clientSpot(view, 2));
+    assert.equal(registers, 1);
+    vm.runInContext('myParkingInfo = { lot_id: "5", space_id: 1 };', page.context);
+    tapMap(page, clientSpot(view));
+    assert.equal(checkouts, 1);
+});
+
 test('closing the map aborts a manual refresh and ignores its late response', async () => {
     let signal, finishRefresh, defer = false;
     const page = screen((url, options) => defer ? new Promise(resolve => {
@@ -1133,11 +1189,68 @@ test('list cards use real availability, preserve the low boundary and sort full 
     const texts = selector => cards.map(card => card.querySelector(selector).textContent);
     assert.deepEqual(texts('.lot-status'), ['残りわずか','残りわずか','空きあり','残りわずか','空きあり',
         '空き状況不明','空き状況不明','空き状況不明','空き状況不明','満車']);
-    assert.deepEqual(texts('.progress-label').slice(0,5), ['99.8% 使用中','99.9% 使用中','0% 使用中','80% 使用中','79% 使用中']);
+    assert.deepEqual(texts('.progress-label').slice(0,5), ['99.8% 使用中','99.9% 使用中','0% 使用中','79.5% 使用中','79.0% 使用中']);
     assert.equal(texts('.progress-label').at(-1), '100% 使用中');
     assert.equal(texts('.available-count')[5], '—');
     context.updateStats();
     for (const id of ['availableSpaces','totalSpaces','occupancyRate']) assert.equal(context.document.getElementById(id).textContent, '—');
+});
+
+test('lot cards and total show tenths without rounding a partly occupied lot to empty or full', () => {
+    const { context } = screen();
+    const get = id => context.document.getElementById(id);
+    const cards = [];
+    get('parkingLots').appendChild = card => cards.push(card);
+    get('parking-card-template').content = { cloneNode: () => context.document.createElement('div') };
+
+    for (const [capacity, available, label] of [
+        [530, 530, '0%'], [530, 529, '0.2%'], [61, 60, '1.6%'], [530, 1, '99.8%'],
+        [530, 0, '100%'], [5000, 4999, '0.1%'], [5000, 1, '99.9%']
+    ]) {
+        vm.runInContext(`parkingData = [{ id: 1, capacity: ${capacity}, available: ${available} }];`, context);
+        context.renderParkingLots();
+        context.updateStats();
+        const card = cards.at(-1);
+        assert.equal(card.querySelector('.progress-label').textContent, `${label} 使用中`);
+        assert.equal(card.querySelector('.progress-bar').style.width, `${(capacity - available) / capacity * 100}%`);
+        assert.equal(get('occupancyRate').textContent, label);
+    }
+
+    vm.runInContext('parkingData = [{ id: 1, capacity: 530, available: 529 }, { id: 5, capacity: 61, available: 60 }];', context);
+    context.updateStats();
+    assert.equal(get('occupancyRate').textContent, '0.3%'); // 全591枠のうち2枠が使用中。
+});
+
+test('list refresh updates departure summaries and distinguishes an API failure from zero departures', async () => {
+    let responseOK = true;
+    let next = '翌日 00:05', withinWindow = 2;
+    const { context } = screen(() => ({ ok: responseOK, json: async () => [{
+        id: 1, capacity: 530, available: 520, departureSummary: { next, withinWindow, windowMinutes: 30 }
+    }] }));
+    const get = id => context.document.getElementById(id);
+    let card;
+    get('parkingLots').appendChild = root => { card = root; };
+    get('parkingLots').querySelectorAll = selector => card ? [card.querySelector(selector)] : [];
+    get('parking-card-template').content = { cloneNode: () => context.document.createElement('div') };
+    const departure = selector => card.querySelector('.lot-departures').querySelector(selector);
+    await context.refreshParkingData();
+    assert.match(departure('.departure-next').textContent, /翌日 00:05/);
+    assert.match(departure('.departure-soon').textContent, /30分以内.*2台/);
+    assert.equal(get('availableSpaces').textContent, 520);
+
+    responseOK = false;
+    await context.refreshParkingData();
+    assert.match(departure('.departure-next').textContent, /取得できません/);
+    assert.equal(departure('.departure-soon').hidden, true);
+    assert.equal(get('availableSpaces').textContent, 520);
+
+    responseOK = true;
+    next = null;
+    withinWindow = 0;
+    await context.refreshParkingData();
+    assert.equal(departure('.departure-next').textContent, '出庫予定情報なし');
+    assert.match(departure('.departure-soon').textContent, /30分以内.*0台/);
+    assert.equal(departure('.departure-soon').hidden, false);
 });
 
 test('parking elapsed time floors partial minutes and shows a dash for invalid or far-future timestamps', () => {

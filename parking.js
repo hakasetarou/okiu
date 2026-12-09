@@ -1,6 +1,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const { departureForStatus, summarizeDepartures } = require('./parking-departures');
 
 // DBの「lot-5」と画面の「5」を同じ駐車場として扱う。
 function lotNumber(value) {
@@ -22,13 +23,15 @@ function parkingError(status, message) {
     return Object.assign(new Error(message), { status });
 }
 
-// 駐車記録と枠の状態を合わせて取得し、退庫予定時刻も返す。
+// 駐車記録と枠の状態を合わせて取得し、出庫予定の判定にはDBの時計を使う。
 const STATUS_QUERY = `
     SELECT COALESCE(p.lot_id, s.lot_id) AS lot_id,
            COALESCE(p.spot_number, s.space_id) AS spot_number,
            CASE WHEN p.status = 'occupied' OR s.user_id IS NOT NULL
                 THEN 'occupied' ELSE 'available' END AS status,
-           s.estimated_end_time AS end_time
+           s.estimated_end_time AS end_time,
+           s.start_time,
+           statement_timestamp() AS observed_at
     FROM parking_spaces p
     FULL OUTER JOIN parking_sessions s
         ON p.lot_id = s.lot_id AND p.spot_number = s.space_id
@@ -75,10 +78,14 @@ function createParkingRouter(pool) {
         try {
             const lots = await pool.query('SELECT id, name, capacity, image_url FROM parking_lots ORDER BY id');
             const statuses = await pool.query(STATUS_QUERY);
+            const now = statuses.rows[0]?.observed_at.getTime() ?? Date.now();
             const data = lots.rows.map(lot => {
+                const departures = [];
                 const spaces = Array.from({ length: lot.capacity }, (_, index) => {
                     const number = index + 1;
                     const status = statuses.rows.find(row => row.lot_id === lot.id && row.spot_number === number);
+                    const departure = departureForStatus(status, now);
+                    if (departure) departures.push(departure);
                     return {
                         id: number,
                         isParked: status?.status === 'occupied',
@@ -88,7 +95,8 @@ function createParkingRouter(pool) {
                 return {
                     id: lotNumber(lot.id), name: lot.name, capacity: lot.capacity,
                     available: spaces.filter(space => !space.isParked).length,
-                    imageUrl: imageForScreen(lot.image_url), spaces
+                    imageUrl: imageForScreen(lot.image_url), spaces,
+                    departureSummary: summarizeDepartures(departures, now)
                 };
             });
             res.json(data);
@@ -101,7 +109,12 @@ function createParkingRouter(pool) {
     router.get('/parking/status', async (req, res) => {
         try {
             const result = await pool.query(STATUS_QUERY);
-            res.json(result.rows.map(row => ({ ...row, lot_id: String(lotNumber(row.lot_id)) })));
+            const now = result.rows[0]?.observed_at.getTime() ?? Date.now();
+            res.json(result.rows.map(row => ({
+                lot_id: String(lotNumber(row.lot_id)), spot_number: row.spot_number,
+                status: row.status, end_time: row.end_time,
+                departure: departureForStatus(row, now)?.label ?? null
+            })));
         } catch (error) {
             console.error('Failed to fetch parking status:', error);
             res.status(500).json({ message: '空き状況を取得できません。時間をおいて再度お試しください。' });
@@ -118,7 +131,7 @@ function createParkingRouter(pool) {
         const spotNumber = Number(spaceId);
         if (typeof userId !== 'string' || !userId.trim() || !Number.isInteger(spotNumber) || spotNumber < 1 ||
             !(endTime === '未定' || (typeof endTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(endTime)))) {
-            return res.status(400).json({ message: '利用者、駐車枠、退庫予定時刻の入力を確認してください。' });
+            return res.status(400).json({ message: '利用者、駐車枠、出庫予定時刻の入力を確認してください。' });
         }
         const number = lotNumber(lotId);
         const expectedLayoutVersion = { 1: 4, 2: 2, 3: 1, 4: 1, 5: 2, 7: 2 }[number];

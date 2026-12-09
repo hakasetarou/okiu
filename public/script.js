@@ -238,9 +238,13 @@ async function refreshParkingData(replacePending = false) {
         refreshUI();
         if (data.some(lot => parkingLotCounts(lot).free === null)) showMessage('一部の空き情報を確認できません。');
     } catch {
-        if (isCurrent()) showMessage(lastParkingDataAt
-            ? '更新できませんでした。前回の取得情報を表示しています。'
-            : '駐車情報を取得できませんでした。「更新」で再試行してください。');
+        if (isCurrent()) {
+            document.getElementById('parkingLots').querySelectorAll('.lot-departures')
+                .forEach(element => renderParkingDepartureSummary(element, null));
+            showMessage(lastParkingDataAt
+                ? '更新できませんでした。前回の取得情報（空き状況）を表示しています。'
+                : '駐車情報を取得できませんでした。「更新」で再試行してください。');
+        }
     } finally {
         if (activeParkingRefresh === request) {
             activeParkingRefresh = null;
@@ -259,11 +263,26 @@ function parkingLotCounts({ capacity, available }) {
     return { total, free, usage: free === null ? null : (total - free) / total };
 }
 
-function parkingUsageLabel({ usage, free }) {
+function parkingUsageLabel({ usage, total, free }) {
     if (usage === null) return '—';
-    const rounded = Math.round(usage * 100);
-    if (free > 0 && rounded === 100) return `${Math.min(99.9, Math.round(usage * 1000) / 10)}%`;
-    return `${rounded}%`;
+    if (free === total) return '0%';
+    if (free === 0) return '100%';
+    const roundedPercent = Math.round(usage * 1000) / 10;
+    const displayPercent = Math.min(99.9, Math.max(0.1, roundedPercent));
+    return `${displayPercent.toFixed(1)}%`;
+}
+
+function renderParkingDepartureSummary(element, summary) {
+    const next = element.querySelector('.departure-next');
+    const soon = element.querySelector('.departure-soon');
+    const available = Number.isSafeInteger(summary?.windowMinutes) && summary.windowMinutes > 0 &&
+        Number.isSafeInteger(summary.withinWindow) && summary.withinWindow >= 0 &&
+        (summary.next === null || typeof summary.next === 'string');
+    next.textContent = available
+        ? (summary.next ? `直近の出庫予定：${summary.next}` : '出庫予定情報なし')
+        : '出庫予定情報を取得できません';
+    soon.hidden = !available;
+    soon.textContent = available ? `${summary.windowMinutes}分以内の出庫予定：${summary.withinWindow}台` : '';
 }
 
 function renderParkingLots() {
@@ -342,6 +361,7 @@ function renderParkingLots() {
         bar.style.width = `${(counts.usage ?? 0) * 100}%`;
         bar.classList.add(barColorClass);
         clone.querySelector('.progress-label').textContent = counts.usage === null ? '使用率 —' : `${parkingUsageLabel(counts)} 使用中`;
+        renderParkingDepartureSummary(clone.querySelector('.lot-departures'), lot.departureSummary);
 
         // =========================================================
         // 【1 と 3 の実装】カード自体へのクリックを無効にし、2つのボタンを追加する
@@ -479,7 +499,7 @@ function displayMyParkingStatus() {
             // 展開時の詳細情報を更新
             detailsContent.innerHTML = `
                 場所: <strong>${parkedLot.name} (${myParkingInfo.space_id}番)</strong><br>
-                退庫予定: <strong>${endTimeDisplay}</strong><br>
+                出庫予定: <strong>${endTimeDisplay}</strong><br>
                 経過時間: <strong>${elapsedTime}</strong>
             `;
 
@@ -534,16 +554,16 @@ async function processSpaceCheckin(lotId, spaceId, endTimeToSend) {
 
 // 【変更】ボタンが押されたら、いきなり処理せず「モーダルを開く」だけにする
 function processSpaceCheckout() {
-    // 以前の confirm('本当に退庫しますか？') は削除！
+    // 以前の confirm('本当に出庫しますか？') は削除！
     openCheckoutModal();
 }
 
-// 【新規】モーダルの「退庫する」が押された時に実行される関数
+// 【新規】モーダルの「出庫する」が押された時に実行される関数
 async function executeCheckout() {
     if (!currentUser || parkingOperationPending) return;
     parkingOperationPending = true;
     try {
-        // サーバーに「退庫します」と伝える（既存の処理と同じ）
+        // サーバーに「出庫します」と伝える（既存の処理と同じ）
         await apiRequest('/api/parking/checkout', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -617,7 +637,7 @@ function refreshUI() { renderParkingLots(); updateStats(); displayMyParkingStatu
 
 
 // =================================================================================
-// 退庫予定時刻モーダル関連の関数
+// 出庫予定時刻モーダル関連の関数
 // =================================================================================
 
 // 時刻モーダルを開く
@@ -630,15 +650,10 @@ function openEndTimeModal(lotId, spaceId) {
 
     const timeInput = document.getElementById('endTimeInput');
 
-    // 現在時刻をデフォルト値として設定
-
-    const now = new Date();
-
-    const hours = now.getHours().toString().padStart(2, '0');
-
-    const minutes = now.getMinutes().toString().padStart(2, '0');
-
-    timeInput.value = `${hours}:${minutes}`;
+    // 入力・集計に使う日本時間で初期値を表示する。
+    timeInput.value = new Intl.DateTimeFormat('ja-JP', {
+        timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    }).format();
 
 
 
@@ -887,9 +902,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (cancelLogoutBtn) {
         cancelLogoutBtn.addEventListener('click', closeLogoutModal);
     }
-    // ----- 7. 退庫確認モーダルのボタン設定 (ここを追加) -----
+    // ----- 7. 出庫確認モーダルのボタン設定 (ここを追加) -----
 
-    // 「退庫する」ボタンの設定
+    // 「出庫する」ボタンの設定
     const confirmCheckoutBtn = document.getElementById('confirmCheckoutBtn');
     if (confirmCheckoutBtn) {
         // クリックされたら、さっき作った「実行関数」を呼ぶ
@@ -1068,9 +1083,11 @@ function hasInteractiveMapSearchDigits(input) {
 function updateInteractiveMapSearchClearButtons(view, keepInputButton = false) {
     const nodes = view.searchNodes;
     const hasDigits = hasInteractiveMapSearchDigits(nodes.input);
-    const showInResult = !nodes.result.hidden && !keepInputButton && !view.modal.classList.contains('map-search-editing');
+    const inspecting = view.inspectedNumber != null;
+    const showInResult = !inspecting && !nodes.result.hidden && !keepInputButton && !view.modal.classList.contains('map-search-editing');
     nodes.clearInput.hidden = !hasDigits || showInResult;
-    nodes.clearResult.hidden = !hasDigits || !showInResult;
+    nodes.clearResult.hidden = !inspecting && (!hasDigits || !showInResult);
+    nodes.clearResult.textContent = inspecting ? '情報を閉じる' : '検索解除';
 }
 
 function clearInteractiveMapSearch(view, keepInput = false) {
@@ -1085,6 +1102,7 @@ function clearInteractiveMapSearch(view, keepInput = false) {
     updateInteractiveMapRefreshButton(view);
     view.searchShouldFocus = false;
     view.selectedNumber = null;
+    view.inspectedNumber = null;
     if (view.searchHighlight) view.searchHighlight.remove();
     view.searchHighlight = null;
     view.searchSpot = null;
@@ -1162,20 +1180,24 @@ function updateInteractiveMapHighlights(view) {
 }
 
 function updateInteractiveMapSearchResult(view) {
-    const number = view.selectedNumber;
+    const inspecting = view.inspectedNumber != null;
+    const number = view.inspectedNumber ?? view.selectedNumber;
     if (!number || !view.searchNodes) return;
     const nodes = view.searchNodes;
     const state = ParkingMapSearch.spaceState(view.lotId, number, view.statusRows, myParkingInfo);
     nodes.result.hidden = false;
+    nodes.result.setAttribute('aria-label', inspecting ? '駐車枠の情報' : '検索結果');
     nodes.result.setAttribute('data-space-state', state.kind);
-    nodes.title.textContent = `検索対象：${view.lot.name || `第${view.lotId}駐車場`} ${number}番`;
-    const description = `状態：${state.label}${state.endTime ? ` ／ 出庫予定 ${state.endTime}` : ''}`;
+    nodes.result.setAttribute('data-stale', String(!!view.statusRefreshFailed));
+    nodes.title.textContent = `${inspecting ? '' : '検索対象：'}${view.lot.name || `第${view.lotId}駐車場`} ${number}番`;
+    const description = `状態：${state.label}${state.endTime ? ` ／ 出庫予定：${state.endTime}` : ''}`;
     if (nodes.state.textContent !== description) nodes.state.textContent = description;
     nodes.note.textContent = view.searchLimited ? '番号はこの結果欄でも確認できます。状態は取得時点の情報です。' : '状態は取得時点の情報です。';
-    nodes.action.hidden = !state.action;
+    nodes.action.hidden = inspecting || !state.action;
     nodes.action.textContent = state.action === 'checkout' ? '出庫手続き' : 'この駐車枠を選択';
     nodes.action.disabled = view.searchPending || (state.kind === 'available' && !!myParkingInfo);
-    if (state.kind === 'available' && myParkingInfo) nodes.note.textContent = '駐車中です。出庫後に別の枠を選択できます。';
+    if (!inspecting && state.kind === 'available' && myParkingInfo) nodes.note.textContent = '駐車中です。出庫後に別の枠を選択できます。';
+    if (view.statusRefreshFailed) nodes.note.textContent = '更新に失敗しました。前回の取得情報です。';
     updateInteractiveMapSearchClearButtons(view);
 }
 
@@ -1220,6 +1242,7 @@ async function fetchInteractiveMapStatus(signal) {
 
 function applyInteractiveMapStatus(view, rows) {
     view.statusRows = rows;
+    view.statusRefreshFailed = false;
     latestMapStatus = { lotId: String(view.lotId), spots: rows };
     const rowsByNumber = new Map(rows.filter(row => String(row.lot_id) === String(view.lotId)).map(row => [Number(row.spot_number), row]));
     const ownNumber = ownMapSpotNumber(view.lotId);
@@ -1276,7 +1299,11 @@ async function refreshInteractiveMapStatus(view, manual = false) {
         applyInteractiveMapStatus(view, rows);
         if (manual) showNotification('空き状況を更新しました。');
     } catch {
-        if (isCurrent() && manual) showNotification('空き状況を更新できませんでした。時間をおいて再度お試しください。', 'error');
+        if (isCurrent()) {
+            view.statusRefreshFailed = true;
+            updateInteractiveMapSearchResult(view);
+            if (manual) showNotification('空き状況を更新できませんでした。時間をおいて再度お試しください。', 'error');
+        }
     } finally {
         clearTimeout(request.timeout);
         if (view.statusRefresh === request) {
@@ -1287,10 +1314,10 @@ async function refreshInteractiveMapStatus(view, manual = false) {
 }
 
 function scheduleInteractiveMapStatusRefresh(view) {
-    if (!view.selectedNumber || view.searchRefreshTimer != null) return;
+    if (!(view.selectedNumber || view.inspectedNumber) || view.searchRefreshTimer != null) return;
     view.searchRefreshTimer = setTimeout(() => {
         view.searchRefreshTimer = null;
-        if (!isCurrentMapView(view) || !view.selectedNumber) return;
+        if (!isCurrentMapView(view) || !(view.selectedNumber || view.inspectedNumber)) return;
         scheduleInteractiveMapStatusRefresh(view);
         refreshInteractiveMapStatus(view);
     }, 30000);
@@ -1299,6 +1326,7 @@ function scheduleInteractiveMapStatusRefresh(view) {
 function showInteractiveMapSearchSpot(view, number) {
     const token = view.searchToken;
     view.selectedNumber = number;
+    view.inspectedNumber = null;
     view.searchLimited = false;
     highlightInteractiveMapSearch(view, number);
     updateInteractiveMapSearchResult(view);
@@ -1360,6 +1388,7 @@ async function searchInteractiveMap(view) {
         showInteractiveMapSearchSpot(view, spot.id);
     } catch (error) {
         if (isCurrentMapView(view) && view.searchToken === token) {
+            view.statusRefreshFailed = true;
             showFailure(error.name === 'AbortError' ? '空き情報の取得が完了しませんでした。再検索してください。'
                 : error.message.includes('空き情報') ? error.message : '空き情報を取得できません。通信を確認して再検索してください。');
         }
@@ -1462,6 +1491,21 @@ function setupInteractiveMapSearch(view) {
         view.listeners.push([window.visualViewport, 'resize', resizeVisibleViewport]);
         resizeVisibleViewport();
     }
+}
+
+function selectInteractiveMapSpot(view, number) {
+    const state = ParkingMapSearch.spaceState(view.lotId, number, view.statusRows, myParkingInfo);
+    if (state.kind !== 'occupied') {
+        handleSpotCheckIn(view.lotId, number);
+        return;
+    }
+    clearInteractiveMapSearch(view);
+    view.inspectedNumber = number;
+    updateInteractiveMapSearchResult(view);
+    fitInteractiveMapImage(view);
+    constrainInteractiveMapPan(view);
+    scheduleInteractiveMapStatusRefresh(view);
+    refreshInteractiveMapStatus(view);
 }
 
 function syncInteractiveMapManualZoom(view, before, focus, shrinking, pinching = false) {
@@ -1612,7 +1656,7 @@ function setupInteractiveMapGestures(view) {
             }
             const hits = view.metrics.spots.filter(spot => ParkingMapData.containsPoint(spot.polygon, point));
             if (hits.length > 1) throw new Error('複数の駐車枠が重なっています。');
-            if (hits.length === 1) handleSpotCheckIn(view.lotId, hits[0].id);
+            if (hits.length === 1) selectInteractiveMapSpot(view, hits[0].id);
         } catch (error) { failInteractiveMap(error); }
     };
     const cancel = () => {
@@ -1852,7 +1896,7 @@ async function openInteractiveMap(lotId, imgSrc) {
                         <span><i class="map-swatch map-swatch-occupied" aria-hidden="true"></i>赤：使用中</span>
                         <span><i class="map-swatch map-swatch-own" aria-hidden="true"></i>青：自分</span>
                     </div>
-                    <p class="map-instruction">空き枠から入庫・自分の枠から出庫</p>
+                    <p class="map-instruction">空き枠は入庫・赤い枠は出庫予定・自分の枠は出庫</p>
                 </footer>
             </div>`;
         mapModal.style.display = 'flex';

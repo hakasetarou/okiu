@@ -42,11 +42,21 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
     try {
         currentUser={studentId:'map-search-browser-test',name:'表示確認用（DB未接続）'};
         parkingData=data;myParkingInfo=null;
-        loginScreen.classList.add('hidden');mainSystem.classList.remove('hidden');refreshUI();await frames(24);
+        loginScreen.classList.add('hidden');mainSystem.classList.remove('hidden');
+        if (before) refreshUI();
+        else await refreshParkingData(true);
+        await frames(24);
         const visibleNumbers=[...document.querySelectorAll('.btn-number')].filter(node=>node.getClientRects().length).length;
         results.push({visibleMapEntries:document.querySelectorAll('.btn-map').length,visibleNumberEntries:visibleNumbers});
         if(expectHidden&&!before)check(visibleNumbers===0,'旧番号入口が通常画面に残っています');
         if(!before)check(!document.getElementById('parkingLots').textContent.includes('暫定'),'一覧に暫定表記が残っています');
+        if (!before) {
+            const summaries = [...document.querySelectorAll('.lot-departures')];
+            check(summaries.length === 6 && summaries.every(summary => summary.textContent.includes('直近の出庫予定') &&
+                summary.textContent.includes('30分以内の出庫予定：1台') && summary.getBoundingClientRect().right <= innerWidth),
+                '一覧の出庫予定が不足しているか画面外に出ています');
+            check(!document.body.innerText.includes('退庫'), '利用者向け画面に退庫表記が残っています');
+        }
         if (compareOwnPosition) {
             const number = 150;
             const blue = 'rgb(23, 105, 210)';
@@ -299,6 +309,31 @@ module.exports = async function browserChecks(data, before, expectHidden, compar
             view.modal.querySelector('.map-close').click();check(document.body.style.position!=='fixed','背景スクロールが復元されない');
         }
         let view=await open(2);
+        let occupiedPoint = bayPoint(view, 2);
+        tap(view.viewport, occupiedPoint.x, occupiedPoint.y);
+        await frames();
+        check(view.mode === 'selection' && view.searchNodes.result.hidden, '最初のタップが拡大以外の操作になった');
+        const inspectionScale = view.panzoom.getScale();
+        occupiedPoint = bayPoint(view, 2);
+        tap(view.viewport, occupiedPoint.x, occupiedPoint.y);
+        await until(() => view.inspectedNumber === 2 && !view.statusRefresh);
+        const inspection = view.searchNodes;
+        check(inspection.title.textContent === '第2駐車場 2番' && inspection.state.textContent.includes('出庫予定：') &&
+            inspection.action.hidden && !view.searchHighlight && visible(inspection.clearResult) &&
+            inspection.result.getBoundingClientRect().right <= innerWidth && view.panzoom.getScale() === inspectionScale && posts.length === 0,
+            '使用中の枠の出庫予定表示で、検索・入出庫・見切れ・倍率の問題が発生した');
+        await frames();
+        window.__qaShot = 'departure';
+        await until(() => !window.__qaShot);
+        statusOverride = [{ lot_id: '2', spot_number: 2, status: 'occupied', departure: '14:30（予定時刻超過）' }];
+        view.refreshButton.click();
+        await until(() => !view.refreshButton.disabled);
+        check(inspection.state.textContent.includes('予定時刻超過') && inspection.state.textContent.includes('使用中') &&
+            view.panzoom.getScale() === inspectionScale, 'マップ更新で出庫予定が反映されないか、使用中の枠が空きになった');
+        statusOverride = null;
+        inspection.clearResult.click();
+        await frames();
+        check(inspection.result.hidden && view.panzoom.getScale() === inspectionScale, '情報を閉じたときに地図の倍率が変わった');
         for(const value of ['',0,-1,'1.5','100abc',206]){await submit(view,value);check(!view.searchNodes.error.hidden,'入力エラーが表示されない');check(!view.selectedNumber,'失敗時に結果が残る');}
         check(visible(view.searchNodes.clearInput),'存在しない番号で検索解除が消えた');
         const saved=view.spots;view.spots=saved.filter(s=>s.id!==100);await submit(view,100);
